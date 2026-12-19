@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Generate common/zh_font.h containing 12x12 1-bit CJK bitmaps for every
-non-ASCII character used in C string literals under common/.
+"""Generate common/zh_font.h containing 2-bit anti-aliased CJK bitmaps
+(14x14, 18x18, 24x24) for every non-ASCII character used in C string literals
+under common/.
 
 Usage:
     python tools/gen_cjk_font.py
@@ -16,12 +17,17 @@ COMMON_DIR = os.path.join(REPO_ROOT, "common")
 OUT_PATH = os.path.join(COMMON_DIR, "zh_font.h")
 
 FONT_CANDIDATES = [
-    r"C:\Windows\Fonts\simsun.ttc",
+    r"C:\Windows\Fonts\msyhbd.ttc",
     r"C:\Windows\Fonts\simhei.ttf",
     r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simsun.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 ]
+
+SIZES = (14, 18, 24)
 
 # Strip C comments and extract double-quoted string literals
 RE_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
@@ -44,79 +50,141 @@ def collect_codepoints():
     return sorted(cps)
 
 
-def load_font():
+def find_font_path():
     for p in FONT_CANDIDATES:
         if os.path.exists(p):
-            return ImageFont.truetype(p, 12)
+            return p
     raise RuntimeError("No CJK font found in FONT_CANDIDATES")
 
 
-def rasterize_12x12(font, ch):
-    # SimSun 12px renders crisp 1-bit embedded bitmaps in mode "1"
-    img = Image.new("1", (12, 12), 0)
-    draw = ImageDraw.Draw(img)
-    draw.text((0, 0), ch, fill=1, font=font)
-    # Fallback to grayscale threshold if mode "1" produced an empty glyph (non-embedded chars)
-    if img.getbbox() is None:
-        g = Image.new("L", (12, 12), 0)
-        gd = ImageDraw.Draw(g)
-        gd.text((0, 0), ch, fill=255, font=font)
-        img = g.point(lambda p: 1 if p >= 110 else 0, mode="1")
-    rows = []
+def rasterize_2bit(font, size, ch):
+    # Render into an oversized canvas so we can center the glyph cleanly
+    # within the exact size x size box without clipping descenders/tops.
+    pad = size
+    canvas = Image.new("L", (size + 2 * pad, size + 2 * pad), 0)
+    draw = ImageDraw.Draw(canvas)
+    draw.text((pad, pad), ch, fill=255, font=font)
+    bbox = canvas.getbbox()
+    img = Image.new("L", (size, size), 0)
+    if bbox is not None:
+        bw = bbox[2] - bbox[0]
+        bh = bbox[3] - bbox[1]
+        crop = canvas.crop(bbox)
+        if bw > size or bh > size:
+            scale = min(size / bw, size / bh)
+            nw = max(1, int(round(bw * scale)))
+            nh = max(1, int(round(bh * scale)))
+            crop = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+            bw, bh = nw, nh
+        ox = (size - bw) // 2
+        if ch in "、，。．":
+            ox = max(1, size // 8)
+            oy = max(0, size - bh - max(1, size // 10))
+        elif ch in "；：":
+            oy = max(0, size - bh - max(1, size // 10))
+        else:
+            oy = (size - bh) // 2
+        img.paste(crop, (ox, oy))
+
+    # Quantize 8-bit grayscale to 2-bit (0..3) with slight gamma boost for AMOLED crispness
     px = img.load()
-    for y in range(12):
-        bits = 0
-        for x in range(12):
-            if px[x, y]:
-                bits |= 1 << (11 - x)
-        rows.append((bits >> 4) & 0xFF)
-        rows.append((bits << 4) & 0xF0)
-    return rows
+    bits = []
+    for y in range(size):
+        for x in range(size):
+            v = px[x, y]
+            if v >= 185:
+                q = 3
+            elif v >= 115:
+                q = 2
+            elif v >= 55:
+                q = 1
+            else:
+                q = 0
+            bits.append(q)
+
+    # Pack 4 pixels (2 bits each, MSB first) per byte
+    out = []
+    for i in range(0, len(bits), 4):
+        b = 0
+        for k in range(4):
+            if i + k < len(bits):
+                b |= (bits[i + k] & 3) << (6 - 2 * k)
+        out.append(b)
+    return out
 
 
 def main():
-    font = load_font()
+    font_path = find_font_path()
+    # Slightly smaller pt than box so bold strokes breathe inside the box
+    fonts = {
+        14: ImageFont.truetype(font_path, 13),
+        18: ImageFont.truetype(font_path, 17),
+        24: ImageFont.truetype(font_path, 22),
+    }
+
     if len(sys.argv) > 1 and sys.argv[1] == "--preview":
-        sample = sys.argv[2] if len(sys.argv) > 2 else "设置棱镜投喂鱼缸"
-        for ch in sample:
-            rows = rasterize_12x12(font, ch)
-            print(f"=== {ch} (U+{ord(ch):04X}) ===")
-            for y in range(12):
-                bits = (rows[y * 2] << 4) | (rows[y * 2 + 1] >> 4)
-                print("".join("#" if (bits & (1 << (11 - x))) else "." for x in range(12)))
+        sample = sys.argv[2] if len(sys.argv) > 2 else "设置棱镜投喂"
+        shades = " .+#"
+        for sz in SIZES:
+            print(f"*** {sz}x{sz} ({os.path.basename(font_path)}) ***")
+            for ch in sample:
+                data = rasterize_2bit(fonts[sz], sz, ch)
+                print(f"=== {ch} (U+{ord(ch):04X}) ===")
+                for y in range(sz):
+                    row = []
+                    for x in range(sz):
+                        idx = y * sz + x
+                        q = (data[idx >> 2] >> (6 - 2 * (idx & 3))) & 3
+                        row.append(shades[q])
+                    print("".join(row))
         return
 
     cps = collect_codepoints()
+    b14 = (14 * 14 + 3) // 4   # 49 bytes
+    b18 = (18 * 18 + 3) // 4   # 81 bytes
+    b24 = (24 * 24 + 3) // 4   # 144 bytes
+
     lines = [
         "/* Auto-generated by tools/gen_cjk_font.py - DO NOT EDIT BY HAND. */",
         "#ifndef ZH_FONT_H",
         "#define ZH_FONT_H",
         "#include <stdint.h>",
         "",
-        "typedef struct {",
-        "    uint16_t cp;",
-        "    uint8_t  bmp[24]; /* 12x12 1-bit bitmap, 2 bytes/row, MSB first */",
-        "} zh_glyph_t;",
-        "",
         f"#define ZH_FONT_N {len(cps)}",
-        "static const zh_glyph_t ZH_FONT[] = {",
-    ]
-    for cp in cps:
-        ch = chr(cp)
-        rows = rasterize_12x12(font, ch)
-        hex_bytes = ",".join(f"0x{b:02x}" for b in rows)
-        lines.append(f"    {{ 0x{cp:04x}, {{ {hex_bytes} }} }}, /* {ch} */")
-    if not cps:
-        lines.append("    { 0x0000, { 0 } }")
-    lines += [
-        "};",
-        "#endif",
+        f"#define ZH_B14 {b14}",
+        f"#define ZH_B18 {b18}",
+        f"#define ZH_B24 {b24}",
         "",
+        "static const uint16_t ZH_FONT_CP[] = {",
     ]
+    for i in range(0, len(cps), 12):
+        chunk = ", ".join(f"0x{cp:04x}" for cp in cps[i:i + 12])
+        lines.append(f"    {chunk},")
+    if not cps:
+        lines.append("    0x0000,")
+    lines.append("};")
+    lines.append("")
+
+    for sz, bsz, name in ((14, b14, "ZH_FONT_14"), (18, b18, "ZH_FONT_18"), (24, b24, "ZH_FONT_24")):
+        lines.append(f"/* {sz}x{sz} 2-bit anti-aliased bitmaps, {bsz} bytes/glyph, 4 px/byte MSB first */")
+        lines.append(f"static const uint8_t {name}[][{bsz}] = {{")
+        for cp in cps:
+            ch = chr(cp)
+            data = rasterize_2bit(fonts[sz], sz, ch)
+            hex_bytes = ",".join(f"0x{b:02x}" for b in data)
+            lines.append(f"    {{ {hex_bytes} }}, /* {ch} */")
+        if not cps:
+            lines.append("    { 0 },")
+        lines.append("};")
+        lines.append("")
+
+    lines.append("#endif")
+    lines.append("")
+
     with open(OUT_PATH, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines))
-    kb = (len(cps) * 26) / 1024.0
-    print(f"Generated {OUT_PATH}: {len(cps)} glyphs (~{kb:.1f} KB)")
+    total_bytes = len(cps) * (2 + b14 + b18 + b24)
+    print(f"Generated {OUT_PATH}: {len(cps)} glyphs using {os.path.basename(font_path)} (~{total_bytes / 1024.0:.1f} KB)")
 
 
 if __name__ == "__main__":

@@ -13230,34 +13230,42 @@ static uint32_t utf8_next(const char **ps) {
     return '?';
 }
 
-static const uint8_t *zh_glyph(uint32_t cp) {
-    if (cp > 0xFFFF || ZH_FONT_N <= 0) return NULL;
+static int zh_idx(uint32_t cp) {
+    if (cp > 0xFFFF || ZH_FONT_N <= 0) return -1;
     int lo = 0, hi = ZH_FONT_N - 1;
     while (lo <= hi) {
         int mid = (lo + hi) >> 1;
-        uint16_t k = ZH_FONT[mid].cp;
-        if (k == (uint16_t)cp) return ZH_FONT[mid].bmp;
+        uint16_t k = ZH_FONT_CP[mid];
+        if (k == (uint16_t)cp) return mid;
         if (k < (uint16_t)cp) lo = mid + 1; else hi = mid - 1;
     }
-    return NULL;
+    return -1;
 }
 
 static int zh_box(int scale) {
-    if (scale <= 2) return 12;
-    if (scale == 3) return 18;
+    if (scale <= 1) return 14;
+    if (scale == 2) return 18;
+    if (scale == 3) return 24;
     return 6 * scale;
 }
-static int zh_gap(int scale) { return scale >= 2 ? 2 : 1; }
+static int zh_gap(int scale) { return scale >= 3 ? 2 : 1; }
 static int zh_adv(int scale) { return zh_box(scale) + zh_gap(scale); }
 static int zh_yoff(int scale) {
-    if (scale <= 1) return -2;
-    if (scale == 2) return 1;
-    if (scale == 3) return 1;
+    if (scale <= 1) return -3;
+    if (scale == 2) return -2;
+    if (scale == 3) return -1;
     return (7 * scale - 6 * scale) / 2;
 }
-static inline bool zh_px(const uint8_t *bmp, int sx, int sy) {
-    const uint16_t row = (uint16_t)(((uint16_t)bmp[sy * 2] << 4) | (bmp[sy * 2 + 1] >> 4));
-    return (row & (uint16_t)(1u << (11 - sx))) != 0;
+static inline const uint8_t *zh_table_for(int idx, int scale, int *src_sz) {
+    if (scale <= 1) { *src_sz = 14; return ZH_FONT_14[idx]; }
+    if (scale == 2) { *src_sz = 18; return ZH_FONT_18[idx]; }
+    *src_sz = 24;
+    return ZH_FONT_24[idx];
+}
+static inline uint8_t zh_alpha(const uint8_t *bmp, int src_sz, int sx, int sy) {
+    static const uint8_t LUT[4] = { 0, 92, 178, 255 };
+    int p = sy * src_sz + sx;
+    return LUT[(bmp[p >> 2] >> (6 - 2 * (p & 3))) & 3];
 }
 
 static const uint8_t *glyph(char ch) {
@@ -13279,17 +13287,24 @@ static void draw_text(ctx_t *c, int x, int y, int scale, uint32_t rgb, const cha
     while (*s) {
         uint32_t cp = utf8_next(&s);
         if (cp >= 0x80) {
-            const uint8_t *bmp = zh_glyph(cp);
+            int idx = zh_idx(cp);
             const int sz = zh_box(scale), y0 = y + zh_yoff(scale);
-            if (bmp) {
+            if (idx >= 0) {
+                int ssz = 18;
+                const uint8_t *bmp = zh_table_for(idx, scale, &ssz);
                 for (int dy = 0; dy < sz; dy++) {
-                    int sy = (dy * 12) / sz;
+                    int sy = (ssz == sz) ? dy : (dy * ssz) / sz;
                     for (int dx = 0; dx < sz; ) {
-                        int sx = (dx * 12) / sz;
-                        if (!zh_px(bmp, sx, sy)) { dx++; continue; }
+                        int sx = (ssz == sz) ? dx : (dx * ssz) / sz;
+                        uint8_t a = zh_alpha(bmp, ssz, sx, sy);
+                        if (!a) { dx++; continue; }
                         int dx1 = dx;
-                        while (dx1 + 1 < sz && zh_px(bmp, ((dx1 + 1) * 12) / sz, sy)) dx1++;
-                        span(c, x + dx, x + dx1, y0 + dy, &col, 255);
+                        while (dx1 + 1 < sz) {
+                            int nsx = (ssz == sz) ? (dx1 + 1) : ((dx1 + 1) * ssz) / sz;
+                            if (zh_alpha(bmp, ssz, nsx, sy) != a) break;
+                            dx1++;
+                        }
+                        span(c, x + dx, x + dx1, y0 + dy, &col, a);
                         dx = dx1 + 1;
                     }
                 }
@@ -13347,8 +13362,14 @@ static bool stamp_ink(int u, int v, int w, int h, const char *l1, const char *l2
             } else {
                 int sz = zh_box(scale), adv = zh_adv(scale), zy0 = y0 + zh_yoff(scale);
                 if (u >= cx0 && u < cx0 + sz && v >= zy0 && v < zy0 + sz) {
-                    const uint8_t *bmp = zh_glyph(cp);
-                    if (bmp && zh_px(bmp, ((u - cx0) * 12) / sz, ((v - zy0) * 12) / sz)) return true;
+                    int idx = zh_idx(cp);
+                    if (idx >= 0) {
+                        int ssz = 18;
+                        const uint8_t *bmp = zh_table_for(idx, scale, &ssz);
+                        int sx = (ssz == sz) ? (u - cx0) : ((u - cx0) * ssz) / sz;
+                        int sy = (ssz == sz) ? (v - zy0) : ((v - zy0) * ssz) / sz;
+                        if (zh_alpha(bmp, ssz, sx, sy) >= 128) return true;
+                    }
                 }
                 cx0 += adv;
             }
@@ -13385,19 +13406,21 @@ static void draw_text_8px(ctx_t *c, int x, int y, uint32_t rgb, const char *s) {
     while (*s) {
         uint32_t cp = utf8_next(&s);
         if (cp >= 0x80) {
-            const uint8_t *bmp = zh_glyph(cp);
-            if (bmp) {
-                for (int sy = 0; sy < 12; sy++) {
-                    for (int sx = 0; sx < 12; ) {
-                        if (!zh_px(bmp, sx, sy)) { sx++; continue; }
+            int idx = zh_idx(cp);
+            if (idx >= 0) {
+                const uint8_t *bmp = ZH_FONT_14[idx];
+                for (int sy = 0; sy < 14; sy++) {
+                    for (int sx = 0; sx < 14; ) {
+                        uint8_t a = zh_alpha(bmp, 14, sx, sy);
+                        if (!a) { sx++; continue; }
                         int sx1 = sx;
-                        while (sx1 + 1 < 12 && zh_px(bmp, sx1 + 1, sy)) sx1++;
-                        span(c, x + sx, x + sx1, y - 1 + sy, &col, 255);
+                        while (sx1 + 1 < 14 && zh_alpha(bmp, 14, sx1 + 1, sy) == a) sx1++;
+                        span(c, x + sx, x + sx1, y - 3 + sy, &col, a);
                         sx = sx1 + 1;
                     }
                 }
             }
-            x += 13;
+            x += 15;
             continue;
         }
         const uint8_t *g = glyph((char)cp);
@@ -15618,7 +15641,7 @@ static void ms_fry_label(ctx_t *c, int top, const ms_box_t *clip) {
         OV_TAINT();
         cw.fb = &CTX_PX(c, x0, y0); cw.ox = x0; cw.oy = y0; cw.w = x1 - x0 + 1; cw.h = y1 - y0 + 1;
     }
-    draw_text(&cw, 92, top + 2, 2, MSP_TEAL, "NEW FRY");
+    draw_text(&cw, 92, top + 2, 2, MSP_TEAL, "新幼鱼");
 }
 /* the moving things, in the page's order: each fish's portrait, the NEW FRY row's fry, the GROW gate's fish. Draws
    thing k (false: there is no thing k) and gives its zone (where nothing still is drawn) */
@@ -16230,7 +16253,7 @@ static int ms_open(const tank_t *t, int row, bool tank_row, bool fry_row, int k,
     if (fry_row) {
         if (k < 0) {                                 /* the name: the tally, and when it comes */
             int met = 0; for (int i = 0; i < nreq; i++) met += req[i].met;
-            snprintf(g_ms_title, sizeof g_ms_title, "NEW FRY");
+            snprintf(g_ms_title, sizeof g_ms_title, "新幼鱼");
             bool away; int also, w = progression_breed_waits_for(t, &away, &also);
             if (w >= 0 && (progression_arrival_pending() || met == nreq)) {   /* SELECTIVE BREEDING (0.4.2 audit r2, SLP-1 / SPS-1): the steps
                                                                 are done but the pair cannot court yet - the fry waits for that fish, by name */
