@@ -276,12 +276,13 @@ def main():
         if board in builds:
             sys.exit(f"{d}: a second build for {board}")
         builds[board] = parts
-    if "amoled18" not in builds:
-        sys.exit("no 1.8 build: manifest.json (the name every install page points at) is the 1.8's")
     order = [b[0] for b in BOARDS if b[0] in builds]
+    if not order:
+        sys.exit("no supported board build found")
+    primary = "amoled18" if "amoled18" in builds else order[0]
 
-    app18 = next(src for _, src, pub in builds["amoled18"] if pub == "pocket_tank.bin")
-    version = a.version or release_version(build_of_image(app18))   # the page's line: the 1.8's
+    app_primary = next(src for _, src, pub in builds[primary] if pub == "pocket_tank.bin")
+    version = a.version or release_version(build_of_image(app_primary))
     date = datetime.date.today().isoformat()
     out = a.out
     if os.path.isdir(out):
@@ -290,7 +291,7 @@ def main():
     published = {}                                 # published name -> bytes' sha256: one copy of what the boards share
     def publish(src, pub, board):
         digest = hashlib.sha256(open(src, "rb").read()).hexdigest()
-        if published.get(pub, digest) != digest:   # the 1.8 has this name with other bytes: the board's own copy
+        if published.get(pub, digest) != digest:   # the primary has this name with other bytes: the board's own copy
             stem, ext = os.path.splitext(pub)
             pub = f"{stem}-{board}{ext}"
         if pub not in published:
@@ -298,7 +299,7 @@ def main():
             published[pub] = digest
         return pub
     board_files = {b: [(off, publish(src, pub, b), src) for off, src, pub in builds[b]] for b in order}
-    total = sum(os.path.getsize(src) for _, _, src in board_files["amoled18"])
+    total = sum(os.path.getsize(src) for _, _, src in board_files[primary])
     shutil.copytree(os.path.join(ROOT, "installer", "vendor"), os.path.join(out, "vendor"))
     dialog, tag = patch_dialog(os.path.join(out, "vendor", "esp-web-tools"))
     # The bundle's file names are content hashes of the PRISTINE vendor, and
@@ -323,11 +324,14 @@ def main():
                                                  # tank on the board (NVS) survives; a blank board boots fresh
             "builds": [build],
         }
-        stem = "manifest" if b == "amoled18" else f"manifest-{b}"
+        stem = "manifest" if b == primary else f"manifest-{b}"
         json.dump(manifest, open(os.path.join(out, f"{stem}.json"), "w"), indent=2)
         erase = dict(manifest, name="Pocket Tank (fresh)", new_install_prompt_erase=True)
         del erase["never_erase"]                 # the "start over" button: the dialog asks, checkbox off by default
         json.dump(erase, open(os.path.join(out, f"{stem}-erase.json"), "w"), indent=2)
+        if b == primary and b != "amoled18":
+            json.dump(manifest, open(os.path.join(out, f"manifest-{b}.json"), "w"), indent=2)
+            json.dump(erase, open(os.path.join(out, f"manifest-{b}-erase.json"), "w"), indent=2)
         page_boards.append({"id": b, "name": name_of(b),
                             "manifest": a.manifest_url.replace("manifest.json", f"{stem}.json"),
                             "erase": a.manifest_url.replace("manifest.json", f"{stem}-erase.json")})
@@ -354,10 +358,10 @@ def main():
     print(f"installer -> {out}  (version {version}, {date}; manifest {a.manifest_url}; "
           f"never_erase patch in {vendor}/{dialog})")
     for b in order:
-        print(f"  {b} ({'manifest' if b == 'amoled18' else 'manifest-' + b}.json):")
+        print(f"  {b} ({'manifest' if b == primary else 'manifest-' + b}.json):")
         for off, pub, src in board_files[b]:
             print(f"    0x{off:06x}  {os.path.getsize(src):>9,} B  {pub}")
-    print(f"  {total:,} B to flash (the 1.8)")
+    print(f"  {total:,} B to flash ({primary})")
 
 
 if __name__ == "__main__":

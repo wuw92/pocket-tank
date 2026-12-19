@@ -18,6 +18,8 @@ bool display_port_panel_up(void) { return false; }
 bool display_port_board_back(void) { return false; }
 void display_port_panel_rail_test_off(void) {}
 void display_port_set_inverted(bool inverted) { (void)inverted; }
+void display_port_set_prism(bool on) { (void)on; }
+bool display_port_prism(void) { return false; }
 void display_port_set_quarter(int q) { (void)q; }
 bool display_port_quarters(void) { return false; }
 void display_port_side_tune(int madctl, int gx, int gy) { (void)madctl; (void)gx; (void)gy; }

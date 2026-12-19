@@ -781,19 +781,19 @@ static void evo_spare_to(fish_t *f, uint16_t sp) {
 }
 /* ---- sand dollars ---- */
 const sd_item_t SD_ITEMS[SD_ITEM_COUNT] = {
-    { SD_ITEM_PLANT, "SWORD PLANT", "BROAD, VERTICAL LEAVES", "MORE COVER FOR YOUR CRITTERS", SD_PRICE_PLANT },   /* Strato's words (2026-09-16); the second line is 28 chars, the shop modal is 352 wide for it */
-    { SD_ITEM_SNAIL, "SNAIL",       "GRAZES THE GLASS CLEAN,",   "EVEN WHILE THE TANK SLEEPS",  SD_PRICE_SNAIL },
-    { SD_ITEM_CASTLE, "CASTLE",     "A STONE GATE AND TWO TURRETS", "WITH A DEN FOR A CRAB",    SD_PRICE_CASTLE },   /* 2026-09-16; 0.4.3: in stages (SD_STAGED below) - these are the starter's words, its price the starter's */
-    { SD_ITEM_CORAL,  "CORAL",      "A BRANCHING REEF CORAL,",   "GROWS FOR WEEKS, YOUR COLOR", SD_PRICE_CORAL },    /* 2026-09-23 */
-    { SD_ITEM_CLUSTER, "REEF CLUSTER", "A MATURE REEF ON A ROCK,", "FILLS OUT, THEN IT BLOOMS",  SD_PRICE_CLUSTER },  /* 2026-09-24: the dearest; three looks on its page */
-    { SD_ITEM_SHRIMP,  "SHRIMP",    "A SCHOOL OF CHERRY SHRIMP", "THEY EAT SCRAPS AND MULTIPLY", SD_PRICE_SHRIMP },
-    { SD_ITEM_URCHIN,  "SEA URCHIN", "NIBBLES THE TALL GRASS,",  "EVEN WHILE THE TANK SLEEPS",  SD_PRICE_URCHIN },  /* 2026-10-02: the episode 5 promise, a resident like the snail */  /* 2026-09-29: a resident, like the snail; Strato: "should mention that they multiply" (28 chars, as the plant's) */
-    { SD_ITEM_SEAHORSE, "SEAHORSE",  "HOLDS ON TO YOUR FINGER,",  "FISH TRUST YOU TWICE AS FAST", SD_PRICE_SEAHORSE },  /* 0.3.6: the tame one (28 chars, as the plant's) */
-    { SD_ITEM_PUMPKIN, "PUMPKIN",    "GLOWS WHEN THE LIGHTS GO OUT", "FOR OCTOBER, YOURS TO KEEP", SD_PRICE_PUMPKIN },  /* 0.3.6: the seasonal lantern (Strato 10-17) */
-    { SD_ITEM_VOLCANO, "VOLCANO",    "A CONE OF ROCK AND LAVA,",    "GLOWING BUBBLES RISE FROM IT", SD_PRICE_VOLCANO },  /* 0.3.9: DonB's bubble volcano (28 chars, as the plant's) */
-    { SD_ITEM_CRAB,    "STRAWBERRY CRAB", "DIGS UP SAND DOLLARS,",      "NAPS IN THE CASTLE OR CAVE", SD_PRICE_CRAB },  /* 0.3.9: the strawberry crab (Vulcanite's crab, Strato's strawberry sheets) */
-    { SD_ITEM_OCTOPUS, "OCTOPUS",         "STARTS SMALL AND GROWS UP,", "FINDS SAND DOLLARS, HIDES",  SD_PRICE_OCTOPUS },  /* 0.4.3 (docs/octopus.md): its bit is 22, its row 11 */
-    { SD_ITEM_TREE,    "FESTIVE TREE",  "ITS LIGHTS TWINKLE AND GLOW", "FOR DECEMBER, YOURS TO KEEP", SD_PRICE_TREE },  /* 0.4.4 (docs/festive-tree.md): its bit is 23, its row 12; words and icon approved by Strato 11-25 */
+    { SD_ITEM_PLANT, "皇冠草",   "宽阔挺拔的水草叶片",   "为水族伙伴提供更多躲藏处", SD_PRICE_PLANT },
+    { SD_ITEM_SNAIL, "螺蛳",     "默默清理缸壁青苔",     "即使在鱼缸休眠时也在工作", SD_PRICE_SNAIL },
+    { SD_ITEM_CASTLE, "城堡",    "石门与双塔造型的城堡", "自带给螃蟹栖息的小窝",     SD_PRICE_CASTLE },
+    { SD_ITEM_CORAL,  "珊瑚",    "分枝生长的造景珊瑚",   "持续生长数周,颜色随你选",   SD_PRICE_CORAL },
+    { SD_ITEM_CLUSTER, "珊瑚礁", "岩石上成熟的礁石群",   "渐渐丰满并绽放光彩",       SD_PRICE_CLUSTER },
+    { SD_ITEM_SHRIMP,  "樱花虾", "一群活泼的小樱花虾",   "会清理残饵并繁衍后代",     SD_PRICE_SHRIMP },
+    { SD_ITEM_URCHIN,  "海胆",   "喜欢啃食过长的水草",   "即使在鱼缸休眠时也在工作", SD_PRICE_URCHIN },
+    { SD_ITEM_SEAHORSE, "海马",  "会缠住你的手指互动",   "让小鱼建立信任的速度翻倍", SD_PRICE_SEAHORSE },
+    { SD_ITEM_PUMPKIN, "南瓜灯", "关灯后会散发温暖微光", "十月限定装饰,永久保留",     SD_PRICE_PUMPKIN },
+    { SD_ITEM_VOLCANO, "火山",   "岩石与熔岩堆叠的火山", "会不断冒出闪亮的气泡",     SD_PRICE_VOLCANO },
+    { SD_ITEM_CRAB,    "草莓蟹", "会在砂里挖出隐藏沙币", "喜欢在城堡或洞穴里打盹",   SD_PRICE_CRAB },
+    { SD_ITEM_OCTOPUS, "小章鱼", "从小小只慢慢长大",     "会寻找沙币并躲进角落",     SD_PRICE_OCTOPUS },
+    { SD_ITEM_TREE,    "圣诞树", "挂满闪烁微光的节日树", "十二月限定装饰,永久保留",   SD_PRICE_TREE },
 };
 /* the pumpkin's season (0.3.6; Strato 2026-10-17: "it can remain on their
  * board until they upgrade ... whatever release comes after oct 31 will
@@ -1207,17 +1207,16 @@ static void breed_check(tank_t *t) {
 }
 void progression_breed_check(tank_t *t) { breed_check(t); }   /* (the selftests: what each tick does, without a booted progression) */
 const char *const *progression_sd_earn_lines(void) {
-    static char lines[SD_EARN_LINES][30]; static const char *ptr[SD_EARN_LINES + 1]; static bool made;
+    static char lines[SD_EARN_LINES][64]; static const char *ptr[SD_EARN_LINES + 1]; static bool made;
     if (!made) {
-        /* <= 25 chars each: the modal is 336 px wide at scale 2 */
-        snprintf(lines[0], 30, "+%d  EACH FISH YOU FEED", SD_MEAL);
-        snprintf(lines[1], 30, "+%d/%d/%d  A FISH GROWS UP", SD_STAGE_JUV, SD_STAGE_ADULT, SD_STAGE_ELDER);
-        snprintf(lines[2], 30, "+%d  A NEW FRY IS BORN", SD_BIRTH);
-        snprintf(lines[3], 30, "+%d  A FISH FULLY TRUSTS", SD_TRUST);
-        snprintf(lines[4], 30, "+%d  %d ALGAE COLONIES", SD_CHORE, SD_CHORE_EVERY);
-        snprintf(lines[5], 30, "+%d  %d CM OF GRASS CUT", SD_CHORE, SD_TRIM_CM);
-        snprintf(lines[6], 30, "+%d  THE SEAHORSE SNACKS", SD_SNACK);
-        snprintf(lines[7], 30, "+%d/%d  THE CRAB DIGS ONE UP", SD_CRAB_FIND, SD_CRAB_FIND_AGAIN);   /* the first, then every one after (the badge's reward) */
+        snprintf(lines[0], sizeof lines[0], "+%d  每次投喂一条小鱼", SD_MEAL);
+        snprintf(lines[1], sizeof lines[1], "+%d/%d/%d  小鱼成长升级", SD_STAGE_JUV, SD_STAGE_ADULT, SD_STAGE_ELDER);
+        snprintf(lines[2], sizeof lines[2], "+%d  诞生一条新幼鱼", SD_BIRTH);
+        snprintf(lines[3], sizeof lines[3], "+%d  小鱼完全信任你", SD_TRUST);
+        snprintf(lines[4], sizeof lines[4], "+%d  清理%d处青苔", SD_CHORE, SD_CHORE_EVERY);
+        snprintf(lines[5], sizeof lines[5], "+%d  修剪%d厘米水草", SD_CHORE, SD_TRIM_CM);
+        snprintf(lines[6], sizeof lines[6], "+%d  给海马喂零食", SD_SNACK);
+        snprintf(lines[7], sizeof lines[7], "+%d/%d  螃蟹挖出沙币", SD_CRAB_FIND, SD_CRAB_FIND_AGAIN);
         for (int i = 0; i < SD_EARN_LINES; i++) ptr[i] = lines[i];
         ptr[SD_EARN_LINES] = NULL; made = true;
     }

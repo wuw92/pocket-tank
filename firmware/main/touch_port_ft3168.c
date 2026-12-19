@@ -576,10 +576,13 @@ static void cal_point(float rx, float ry, float *tx, float *ty);
  * (edge_stretch). Until 0.4.2 the reach left the keeper's map out: a calibrated tank's scrub stopped short of the glass
  * where the keeper's map pulled the reading in (Machito on Discord 11-07: "impossible to clean ... along the right edge",
  * fine after RESET TOUCH). */
+static bool s_prism;
+void touch_port_set_prism(bool on) { s_prism = on; }
 static void view_point(float rx, float ry, bool keeper, float *tx, float *ty) {
     cal_point(rx, ry, tx, ty);
     if (keeper) touch_fit_apply(adv_touch_fit_at(s_q), tx, ty, 0);   /* (the map for this way up: advanced.h, its sittings) */
     tank_quarter_from_upright(s_q, tx, ty);
+    if (s_prism) *tx = (float)(TANK_W - 1) - *tx;
 }
 /* the panel's reach on the picture as shown: its raw extremes through view_point (the bias is live) */
 static void view_reach(bool keeper, float *x0, float *x1, float *y0, float *y1) {
@@ -902,7 +905,7 @@ void touch_port_poll(tank_t *t) {
                                                   : r == SET_TAP_LIGHT ? "lights out" : r == SET_TAP_SCREEN ? "screen (1 = turned)"
                                                   : r == SET_TAP_FEED ? "auto feed (1 = on)" : r == SET_TAP_ROTATE ? "rotation (1 = locked)"
                                                   : r == SET_TAP_UPDATES ? "UPDATES" : r == SET_TAP_LINK ? "LINK" : r == SET_TAP_GFX ? "graphics quality (1 low .. 3 high)"
-                                                  : r == SET_TAP_VIG ? "vignette (1 = on)" : r == SET_TAP_GFX_PAGE ? "the GRAPHICS page (1 = opened, 0 = BACK)" : "idle seconds", v);
+                                                  : r == SET_TAP_VIG ? "vignette (1 = on)" : r == SET_TAP_PRISM ? "prism mirror (1 = on)" : r == SET_TAP_GFX_PAGE ? "the GRAPHICS page (1 = opened, 0 = BACK)" : "idle seconds", v);
         if (r == SET_TAP_CLOSE && s_set_from_shelf) { s_set = false; s_set_from_shelf = false; s_shelf_return = true; spent_lift_set(&s_back); }   /* opened by MY TANKS's cog (0.4.2, Strato 11-12): CLOSE goes back there (main.c takes it) */
         else if (r == SET_TAP_CLOSE) { s_set = false; s_ms = !s_jelly; spent_lift_set(&s_back); }   /* back to the milestones page (2026-09-16); the release is spent
                                                                        (a jelly tank has no keeper page: back to the jellies) */
@@ -932,7 +935,7 @@ void touch_port_poll(tank_t *t) {
 #endif
         else if (r == SET_TAP_LINK && s_jelly) ESP_LOGI(TAG, "settings: LINK - not in a jelly tank (its fish are on the shelf)");
         else if (r == SET_TAP_LINK) { s_set = false; s_set_from_shelf = false; spent_lift_set(&s_back); page_gate_open(&s_page_gate, now); link_dev_page_open(t); }   /* link mode over the live tank (0.4) */
-        else if (r == SET_TAP_BRIGHT || r == SET_TAP_BRIGHT_LIVE || r == SET_TAP_VOLUME || r == SET_TAP_VOLUME_LIVE || r == SET_TAP_LIGHT || r == SET_TAP_IDLE || r == SET_TAP_FEED || r == SET_TAP_ROTATE || r == SET_TAP_GFX || r == SET_TAP_VIG) { s_set_what = r; s_set_val = v; }
+        else if (r == SET_TAP_BRIGHT || r == SET_TAP_BRIGHT_LIVE || r == SET_TAP_VOLUME || r == SET_TAP_VOLUME_LIVE || r == SET_TAP_LIGHT || r == SET_TAP_IDLE || r == SET_TAP_FEED || r == SET_TAP_ROTATE || r == SET_TAP_GFX || r == SET_TAP_VIG || r == SET_TAP_PRISM) { s_set_what = r; s_set_val = v; }
     } else {                                                 /* not fed this poll (the card, the prompt, closed): its press forgotten (R2T-3) -
                                                                 and a slider in hand saved where the glass shows it (the release would have) */
         int v = 0, w = render_settings_cut(&v);

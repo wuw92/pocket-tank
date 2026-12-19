@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f8f8f8">
-<title>Install Pocket Tank</title>
-<meta name="description" content="Install Pocket Tank on a Waveshare ESP32-S3-Touch-AMOLED-1.8 from your browser. Nothing to download.">
-<link rel="canonical" href="https://pocketank.com/install/">
+<title>Install Pocket Tank (2.16" Square · 中文 + 棱镜模式)</title>
+<meta name="description" content="Install Pocket Tank (Simplified Chinese + Prism Mode) on a Waveshare ESP32-S3-Touch-AMOLED-2.16 from your browser.">
+<link rel="canonical" href="https://wuw92.github.io/pocket-tank/">
 <link rel="icon" href="https://stratobuilds.com/wp-content/uploads/2025/06/strato-builds-favicon-64.png" sizes="64x64">
 <link rel="apple-touch-icon" href="https://stratobuilds.com/wp-content/uploads/2025/06/strato-builds-favicon-64.png">
 <!-- social sharing: the featured image (1280x720) and the card text -->
@@ -175,9 +175,9 @@
     <h2>Which board?</h2>
     <p><span class="pill">Supported</span></p>
     <div data-supported>
-      <p><b>Waveshare ESP32-S3-Touch-AMOLED-1.8</b>, version V1 or V2. About $35 with the screen and a battery.</p>
+      <p><b>Waveshare ESP32-S3-Touch-AMOLED-2.16</b> (480&times;480 square AMOLED, Simplified Chinese UI + Prism Mirror Mode).</p>
     </div>
-    <p class="fine">Other boards won't work yet. The installer may still run on them, but the screen will stay blank.</p>
+    <p class="fine">Other boards won't work with this single-board build. The installer may still run on them, but the screen will stay blank.</p>
   </section>
 
   <section class="card">
@@ -223,12 +223,13 @@
       <li><b>Light:</b> double-tap the glass.</li>
       <li><b>Sleep:</b> press <kbd>PWR</kbd>. Press it firmly again to wake.</li>
       <li><b>Reset:</b> hold <kbd>BOOT</kbd> and tap the glass.</li>
+      <li><b>KEY3 (GPIO18):</b> single click to feed, double click to toggle light, hold 1s to toggle Prism Mode (mirrors display &amp; auto-locks touch; tap the top of the device to feed via IMU).</li>
     </ul>
   </section>
 
   <footer class="card foot">
-    <div><span>&copy; 2026 StratoBuilds</span><span>Firmware <span data-version>{{VERSION}}</span></span><span>Built <span data-built>{{DATE}}</span></span></div>
-    <div><span><a href="https://github.com/mediacutlet/pocket-tank">Source on GitHub</a></span><span><a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a></span></div>
+    <div><span>&copy; 2026 StratoBuilds / wuw92 fork</span><span>Firmware <span data-version>{{VERSION}}</span></span><span>Built <span data-built>{{DATE}}</span></span></div>
+    <div><span><a href="https://github.com/wuw92/pocket-tank">Source on GitHub</a></span><span><a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a></span></div>
   </footer>
 </main>
 <script>
@@ -307,7 +308,14 @@
     document.querySelectorAll('esp-web-install-button').forEach(e => e.hidden = true);
     document.querySelectorAll('[data-pickfirst]').forEach(e => e.hidden = false);
     stamp();
-  } else stamp();
+  } else {
+    if (BOARDS.length === 1) {
+      picked = BOARDS[0].id;
+      document.querySelector('[data-supported]').innerHTML =
+        `<p><b>Waveshare ${BOARDS[0].name.replace(/^Waveshare /, '')}</b>, ${NOTE[BOARDS[0].id] || ''}.</p>`;
+    }
+    stamp();
+  }
 </script>
 </body>
 </html>

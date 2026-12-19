@@ -35,6 +35,9 @@ void display_port_panel_rail_test_off(void);   /* director `panelrail off`: the 
 void display_port_wake(void);
 /* true = present the frame rotated 180 degrees (device held upside down) */
 void display_port_set_inverted(bool inverted);
+/* true = mirror the frame horizontally for NPBS prism cube viewing */
+void display_port_set_prism(bool on);
+bool display_port_prism(void);
 /* the picture's quarter turns clockwise, 0..3 (tank_orient): 2 is the flip
  * above; 1 and 3 only where display_port_quarters (the square's and the
  * pendant's own builds, 0.3.9.3) - elsewhere a side is ignored */

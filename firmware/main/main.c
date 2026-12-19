@@ -2063,6 +2063,65 @@ static void boot_dark_or_tanks(bool short_press, int64_t up_at) {
     display_port_set_brightness(display_port_brightness());     /* (a sleep refused - ERASE EVERYTHING, the radio's update - leaves the glass lit) */
 }
 #endif
+/* Prism mode (2.16" square NPBS beam-splitter cube): horizontal mirror on display + touch,
+ * auto-lock touch while active to prevent cube phantom touches, and enable QMI8658 tap-to-feed. */
+static void prism_apply(bool on, bool save) {
+    render_set_prism(on);
+    display_port_set_prism(on);
+    touch_port_set_prism(on);
+    touch_port_set_touch_lock(on);
+    imu_port_set_tap_watch(on);
+    if (on) {
+        touch_port_show_settings(false);
+        touch_port_show_milestones(false);
+        touch_port_dismiss();
+    }
+    if (save && nvs_u8("prism", 0) != (on ? 1 : 0)) nvs_u8_put("prism", on ? 1 : 0);
+    ESP_LOGI(TAG, "prism mode: %s (touch lock %s, IMU tap feed %s%s)",
+             on ? "ON" : "OFF", on ? "ON" : "OFF", on ? "ON" : "OFF", save ? ", saved" : "");
+}
+
+/* KEY3 (GPIO18 on Waveshare 2.16" square):
+ * - Single press: feed tank
+ * - Double press (within 350 ms): toggle tank light
+ * - Long press (>= 1 s): toggle prism mode */
+#define KEY3_LONG_US   1000000
+#define KEY3_DOUBLE_US  350000
+static bool s_k3_ready, s_k3_armed, s_k3_used, s_k3_once;
+static int64_t s_k3_low_since, s_k3_up_at;
+static void key3_poll(int64_t now) {
+    if (!s_k3_ready) return;
+    if (gpio_get_level((gpio_num_t)S_PIN_KEY3)) {
+        if (s_k3_armed && s_k3_low_since && !s_k3_used) {
+            int64_t held = now - s_k3_low_since;
+            if (held >= BTN_DEBOUNCE_US && held < KEY3_LONG_US) {
+                if (s_k3_once && s_k3_low_since - s_k3_up_at <= KEY3_DOUBLE_US) {
+                    s_k3_once = false;
+                    tank_toggle_light(&tank);
+                    ESP_LOGI(TAG, "KEY3 double press: toggle tank light (%s)", tank.light_on ? "ON" : "OFF");
+                } else {
+                    s_k3_once = true;
+                    s_k3_up_at = now;
+                }
+            }
+        }
+        if (s_k3_once && now - s_k3_up_at > KEY3_DOUBLE_US) {
+            s_k3_once = false;
+            tank_feed(&tank, TANK_W * 0.5f, 3);
+            ESP_LOGI(TAG, "KEY3 short press: feed tank");
+        }
+        s_k3_armed = true; s_k3_low_since = 0; s_k3_used = false;
+    } else if (s_k3_armed) {
+        if (!s_k3_low_since) s_k3_low_since = now;
+        else if (!s_k3_used && now - s_k3_low_since >= KEY3_LONG_US) {
+            s_k3_used = true;
+            s_k3_once = false;
+            prism_apply(!render_prism(), true);
+            audio_port_play(SND_CONFIRM, AUDIO_PITCH_ONE);
+        }
+    }
+}
+
 static void sleep_button_poll(int64_t now) {
     if (gpio_get_level(BTN_SLEEP)) {
         if (s_btn_armed && s_btn_low_since && !s_btn_used) {
@@ -2454,8 +2513,13 @@ static void tank_task(void *arg) {
 #endif
         if (slept_from) sleep_us += now - slept_from;
         sleep_button_poll(now);
+        key3_poll(now);
         pwr_key_poll(now);
         imu_port_poll(now);
+        if (render_prism() && imu_port_take_tap()) {
+            tank_feed(&tank, TANK_W * 0.5f, 3);
+            ESP_LOGI(TAG, "prism IMU tap: feed tank");
+        }
         if (imu_port_moving()) audio_port_prewarm();   /* in a hand: the codec stays warm (docs/AUDIO.md) */
         if (imu_port_handled()) tank_moved(&tank);     /* ... and the light stays on (not just after an AUTO double-tap put it out, 0.4.4) (two polls of motion: a bump on the desk is not a pick-up) */
         { static int kept = -1, kept_side = -1; int q = imu_port_quarter();   /* the live way up, kept for the next boot (a turn is rare: one NVS byte) */
@@ -2518,6 +2582,7 @@ static void tank_task(void *arg) {
              what the page shows is what is kept; written only when it differs from what is stored) */
           else if (w == SET_TAP_GFX) { if (nvs_u8("gfx", 0) != v) nvs_u8_put("gfx", v); ESP_LOGI(TAG, "settings: graphics %s (saved; the render takes it up at its next frame)", render_gfx_name()); }
           else if (w == SET_TAP_VIG) { if (nvs_u8("vigoff", 255) != !v) nvs_u8_put("vigoff", !v); ESP_LOGI(TAG, "settings: vignette %s (saved; the render takes it up at its next frame)", v ? "ON" : "OFF"); }
+          else if (w == SET_TAP_PRISM) { prism_apply(v != 0, true); audio_port_play(SND_CONFIRM, AUDIO_PITCH_ONE); }
 #if PT_SWITCH_OFF && defined(TANK_TAB5_HW)
           /* SWITCH OFF (0.4.4): the gauge asked again here - a cable in since the page went up refuses it (the page, still up,
              shows THE CABLE IS IN at its next frame); DARK GLASS is the night's own dark glass (the tank lives on under it) */
@@ -3400,6 +3465,13 @@ void app_main(void) {
         imu_port_sides(display_port_quarters());   /* the square's and the pendant's own builds stand on a side too (0.3.9.3) */
         imu_port_seed_quarter((nvs_u8("inv", 0) ? 2 : 0) | (nvs_u8("side", 0) ? 1 : 0));   /* the way up it had before this boot (written at each turn) */
     }                                 /* (before update mode: its pages turn with the tank too, 0.3.9.3) */
+    if (board_is_square()) {
+        gpio_config_t k3 = { .pin_bit_mask = 1ULL << S_PIN_KEY3, .mode = GPIO_MODE_INPUT,
+                             .pull_up_en = GPIO_PULLUP_ENABLE };
+        gpio_config(&k3);
+        s_k3_ready = true;
+    }
+    if (nvs_u8("prism", 0) == 1) prism_apply(true, false);                                 /* (before update mode: its pages turn with the tank too, 0.3.9.3) */
     if (update_mode_pending()) { brightness_apply(false); update_mode_run(fb[0], nvs_u8("uq", 0)); }
 #ifndef CONFIG_POCKET_TANK_RADIO_HOSTED
     else if (provision_mode_wanted()) provision_mode_run(fb[0]);   /* just installed, no network yet: the page's Wi-Fi step, the glass dark */

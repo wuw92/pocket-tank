@@ -74,6 +74,8 @@ size_t render_vignette_cache_bytes(void);
  * jelly tank draws none either way. */
 void render_set_vignette(bool on);
 bool render_vignette(void);          /* the setting: what the platform saves and the page shows */
+void render_set_prism(bool on);
+bool render_prism(void);             /* NPBS prism horizontal mirror setting */
 bool render_vignette_live(void);     /* ... as the last tank frame drew it (the tests) */
 int  render_vignette_alpha_at(int x, int y);   /* ... and the alpha the frames use at a pixel: 0..255 ON, 0 OFF (the tests) */
 int render_vignette_check(void);   /* (the sim's check: pixels whose cached alpha differs; -1 not filled yet) */
@@ -822,6 +824,7 @@ enum { SET_TAP_NONE = 0, SET_TAP_CLOSE = 1, SET_TAP_BRIGHT = 2, SET_TAP_VOLUME =
                                       (render_vignette) - the platform saves it as a DEVICE setting ("vigoff" = !value) */
        SET_TAP_GFX_PAGE = 16,      /* the GRAPHICS tile opened its page (*value 1) or the page's BACK came back (*value 0): the
                                       settings page is still the one up - nothing for the platform to do but say so */
+       SET_TAP_PRISM = 17,         /* the GRAPHICS page's PRISM row: *value 1 = ON, 0 = OFF; saved as NVS "prism" */
        SET_TAP_GFX = 14 };         /* the GRAPHICS page's QUALITY row (0.4.2; the tile itself until the page): the setting already changed (render_gfx_level;
                                       the drawing takes it up at the next frame); *value = the level now - the platform saves it as a DEVICE setting */
 /* the settings page's foot buttons and tiles, where they are drawn (PAGE coordinates) */

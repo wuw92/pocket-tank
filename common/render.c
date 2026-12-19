@@ -2473,8 +2473,11 @@ int g_veg_bench_dry;                              /* director `vegbench` (2026-1
  * most of the grass is (vegbench: 0.25 us of a 1.7 us span on the square) */
 static uint8_t g_vig_half[TANK_H];
 static bool    g_vig_half_ok;
+static bool s_prism_on;
 bool render_vignette(void) { return !s_vig_off; }
 void render_set_vignette(bool on) { s_vig_off = !on; }   /* (the setting: a frame takes it up) */
+bool render_prism(void) { return s_prism_on; }
+void render_set_prism(bool on) { s_prism_on = on; }
 bool render_vignette_live(void) { return g_vig_on; }
 int  render_vignette_alpha_at(int x, int y) { return vig_alpha(x, y); }
 static void vig_follow(void) {                    /* the setting taken up, at a frame's start (render_tank) */
@@ -11521,8 +11524,8 @@ static void card_draw(ctx_t c, const tank_t *t, int fish_idx) {
        milestones page (and from there SETTINGS / UPGRADES), but nothing said
        so - a keeper asked Strato how to get there. The button is the sign;
        the hit box is still the card (touch ports, RENDER_CARD_H). */
-    if (tank_evo_ready(f)) button(&c, X + 8, Y + H - 8 - CARD_MORE_H, W - 16, CARD_MORE_H, 0x3a2c08, 0xffd166, "EVOLVE", 2);   /* (0.4.3: the same tap, the keeper page - its card has the button) */
-    else button(&c, X + 8, Y + H - 8 - CARD_MORE_H, W - 16, CARD_MORE_H, 0x1c2f36, 0x9fd8e2, "MORE", 2);
+    if (tank_evo_ready(f)) button(&c, X + 8, Y + H - 8 - CARD_MORE_H, W - 16, CARD_MORE_H, 0x3a2c08, 0xffd166, "进化", 2);   /* (0.4.3: the same tap, the keeper page - its card has the button) */
+    else button(&c, X + 8, Y + H - 8 - CARD_MORE_H, W - 16, CARD_MORE_H, 0x1c2f36, 0x9fd8e2, "更多", 2);
 }
 
 /* ---- stats card cache (2026-09-01) ----
@@ -13204,34 +13207,115 @@ static const uint8_t FONT5X7[][7] = {
     { 0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02 }, /* < (the passport's machine line) */
 };
 static const char FONT_CHARS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!.,-:'/+%~*<";
+#include "zh_font.h"
+
+static uint32_t utf8_next(const char **ps) {
+    const unsigned char *p = (const unsigned char *)*ps;
+    unsigned char c = *p;
+    if (!c) return 0;
+    if (c < 0x80) { *ps = (const char *)(p + 1); return c; }
+    if ((c & 0xE0) == 0xC0 && p[1]) {
+        *ps = (const char *)(p + 2);
+        return ((uint32_t)(c & 0x1F) << 6) | (p[1] & 0x3F);
+    }
+    if ((c & 0xF0) == 0xE0 && p[1] && p[2]) {
+        *ps = (const char *)(p + 3);
+        return ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    }
+    if ((c & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+        *ps = (const char *)(p + 4);
+        return ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+    }
+    *ps = (const char *)(p + 1);
+    return '?';
+}
+
+static const uint8_t *zh_glyph(uint32_t cp) {
+    if (cp > 0xFFFF || ZH_FONT_N <= 0) return NULL;
+    int lo = 0, hi = ZH_FONT_N - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        uint16_t k = ZH_FONT[mid].cp;
+        if (k == (uint16_t)cp) return ZH_FONT[mid].bmp;
+        if (k < (uint16_t)cp) lo = mid + 1; else hi = mid - 1;
+    }
+    return NULL;
+}
+
+static int zh_box(int scale) {
+    if (scale <= 2) return 12;
+    if (scale == 3) return 18;
+    return 6 * scale;
+}
+static int zh_gap(int scale) { return scale >= 2 ? 2 : 1; }
+static int zh_adv(int scale) { return zh_box(scale) + zh_gap(scale); }
+static int zh_yoff(int scale) {
+    if (scale <= 1) return -2;
+    if (scale == 2) return 1;
+    if (scale == 3) return 1;
+    return (7 * scale - 6 * scale) / 2;
+}
+static inline bool zh_px(const uint8_t *bmp, int sx, int sy) {
+    const uint16_t row = (uint16_t)(((uint16_t)bmp[sy * 2] << 4) | (bmp[sy * 2 + 1] >> 4));
+    return (row & (uint16_t)(1u << (11 - sx))) != 0;
+}
+
 static const uint8_t *glyph(char ch) {
     if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
     const char *p = ch ? strchr(FONT_CHARS, ch) : NULL;
     return p ? FONT5X7[p - FONT_CHARS] : NULL;
 }
-static int text_w(const char *s, int scale) { int n = (int)strlen(s); return n ? n * 6 * scale - scale : 0; }
+static int text_w(const char *s, int scale) {
+    int w = 0, last_gap = 0;
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        if (cp < 0x80) { w += 6 * scale; last_gap = scale; }
+        else { w += zh_adv(scale); last_gap = zh_gap(scale); }
+    }
+    return w ? w - last_gap : 0;
+}
 static void draw_text(ctx_t *c, int x, int y, int scale, uint32_t rgb, const char *s) {
     src_t col = src_color(rgb, c->dim);
-    for (; *s; s++, x += 6 * scale) {
-        const uint8_t *g = glyph(*s);
-        if (!g) continue;
-        for (int r = 0; r < 7; r++)
-#ifdef TANK_P4
-            /* (the big screens, 11-24: a glyph row's lit pixels that touch go as one span - the same solid pixels in
-               fewer calls; LINK's page spent most of its frame here) */
-            for (int k = 0; k < 5; ) {
-                if (!(g[r] & (0x10 >> k))) { k++; continue; }
-                int k1 = k; while (k1 + 1 < 5 && (g[r] & (0x10 >> (k1 + 1)))) k1++;
-                for (int yy = 0; yy < scale; yy++)
-                    span(c, x + k * scale, x + k1 * scale + scale - 1, y + r * scale + yy, &col, 255);
-                k = k1 + 1;
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        if (cp >= 0x80) {
+            const uint8_t *bmp = zh_glyph(cp);
+            const int sz = zh_box(scale), y0 = y + zh_yoff(scale);
+            if (bmp) {
+                for (int dy = 0; dy < sz; dy++) {
+                    int sy = (dy * 12) / sz;
+                    for (int dx = 0; dx < sz; ) {
+                        int sx = (dx * 12) / sz;
+                        if (!zh_px(bmp, sx, sy)) { dx++; continue; }
+                        int dx1 = dx;
+                        while (dx1 + 1 < sz && zh_px(bmp, ((dx1 + 1) * 12) / sz, sy)) dx1++;
+                        span(c, x + dx, x + dx1, y0 + dy, &col, 255);
+                        dx = dx1 + 1;
+                    }
+                }
             }
-#else
-            for (int k = 0; k < 5; k++)
-                if (g[r] & (0x10 >> k))
+            x += zh_adv(scale);
+            continue;
+        }
+        const uint8_t *g = glyph((char)cp);
+        if (g) {
+            for (int r = 0; r < 7; r++)
+#ifdef TANK_P4
+                for (int k = 0; k < 5; ) {
+                    if (!(g[r] & (0x10 >> k))) { k++; continue; }
+                    int k1 = k; while (k1 + 1 < 5 && (g[r] & (0x10 >> (k1 + 1)))) k1++;
                     for (int yy = 0; yy < scale; yy++)
-                        span(c, x + k * scale, x + k * scale + scale - 1, y + r * scale + yy, &col, 255);
+                        span(c, x + k * scale, x + k1 * scale + scale - 1, y + r * scale + yy, &col, 255);
+                    k = k1 + 1;
+                }
+#else
+                for (int k = 0; k < 5; k++)
+                    if (g[r] & (0x10 >> k))
+                        for (int yy = 0; yy < scale; yy++)
+                            span(c, x + k * scale, x + k * scale + scale - 1, y + r * scale + yy, &col, 255);
 #endif
+        }
+        x += 6 * scale;
     }
 }
 
@@ -13248,10 +13332,28 @@ static bool stamp_ink(int u, int v, int w, int h, const char *l1, const char *l2
         const char *l = i ? l2 : l1;
         int y0 = ty + i * (lh + gap), x0 = (w - text_w(l, scale)) / 2;
         if (v < y0 || v >= y0 + lh || u < x0) continue;
-        int k = (u - x0) / (6 * scale), cx = (u - x0) % (6 * scale) / scale, r = (v - y0) / scale;
-        if (k >= (int)strlen(l) || cx >= 5) continue;
-        const uint8_t *g = glyph(l[k]);
-        if (g && (g[r] & (0x10 >> cx))) return true;
+        int cx0 = x0;
+        const char *p = l;
+        while (*p) {
+            uint32_t cp = utf8_next(&p);
+            if (cp < 0x80) {
+                int adv = 6 * scale;
+                if (u >= cx0 && u < cx0 + 5 * scale) {
+                    int cx = (u - cx0) / scale, r = (v - y0) / scale;
+                    const uint8_t *g = glyph((char)cp);
+                    if (g && (g[r] & (0x10 >> cx))) return true;
+                }
+                cx0 += adv;
+            } else {
+                int sz = zh_box(scale), adv = zh_adv(scale), zy0 = y0 + zh_yoff(scale);
+                if (u >= cx0 && u < cx0 + sz && v >= zy0 && v < zy0 + sz) {
+                    const uint8_t *bmp = zh_glyph(cp);
+                    if (bmp && zh_px(bmp, ((u - cx0) * 12) / sz, ((v - zy0) * 12) / sz)) return true;
+                }
+                cx0 += adv;
+            }
+            if (cx0 > u) break;
+        }
     }
     return false;
 }
@@ -13280,14 +13382,33 @@ void render_stamp(uint16_t *fb, int stride, int cx, int cy, float deg, uint32_t 
  * smaller than the page's text (14 px) but not the font's 7 px. */
 static void draw_text_8px(ctx_t *c, int x, int y, uint32_t rgb, const char *s) {
     src_t col = src_color(rgb, c->dim);
-    for (; *s; s++, x += 6) {
-        const uint8_t *g = glyph(*s);
-        if (!g) continue;
-        for (int r = 0, yy = y; r < 7; r++, yy++) {
-            for (int rep = r == 1 ? 2 : 1; rep; rep--, yy += rep ? 1 : 0)
-                for (int k = 0; k < 5; k++)
-                    if (g[r] & (0x10 >> k)) span(c, x + k, x + k, yy, &col, 255);
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        if (cp >= 0x80) {
+            const uint8_t *bmp = zh_glyph(cp);
+            if (bmp) {
+                for (int sy = 0; sy < 12; sy++) {
+                    for (int sx = 0; sx < 12; ) {
+                        if (!zh_px(bmp, sx, sy)) { sx++; continue; }
+                        int sx1 = sx;
+                        while (sx1 + 1 < 12 && zh_px(bmp, sx1 + 1, sy)) sx1++;
+                        span(c, x + sx, x + sx1, y - 1 + sy, &col, 255);
+                        sx = sx1 + 1;
+                    }
+                }
+            }
+            x += 13;
+            continue;
         }
+        const uint8_t *g = glyph((char)cp);
+        if (g) {
+            for (int r = 0, yy = y; r < 7; r++, yy++) {
+                for (int rep = r == 1 ? 2 : 1; rep; rep--, yy += rep ? 1 : 0)
+                    for (int k = 0; k < 5; k++)
+                        if (g[r] & (0x10 >> k)) span(c, x + k, x + k, yy, &col, 255);
+            }
+        }
+        x += 6;
     }
 }
 
@@ -13865,36 +13986,36 @@ int render_notice_evolve_tap(const tank_t *t, float x, float y) {
     return x >= MSP_MODAL_X && x < MSP_MODAL_X + MSP_MODAL_W && y >= MSP_MODAL_Y && y < MSP_MODAL_Y + MSP_MODAL_H ? n->fish : -1;
 }
 /* the reset prompt's words (0.4.2), each once: drawn, and measured by render_reset_text_fits */
-#define RP_CH_TITLE   "START OVER?"
-#define RP_CH_TANK    "RESET THIS TANK"
-#define RP_CH_TANK1   "SAND DOLLARS ARE KEPT"
-#define RP_CH_TANK2   "OTHER TANKS ARE KEPT"
-#define RP_CH_ERASE   "ERASE EVERYTHING"
-#define RP_CH_ERASE1  "ALL TANKS ARE ERASED"
-#define RP_CH_ERASE2  "ALL SAND DOLLARS TOO"
-#define RP_TANK_TITLE "RESET THIS TANK?"
-#define RP_TANK_L1    "START OVER WITH TWO FRY"
-#define RP_TANK_L2    "SAND DOLLARS ARE KEPT"
-#define RP_TANK_L3    "OTHER TANKS ARE KEPT"
-#define RP_ER_TITLE   "ERASE EVERYTHING?"
-#define RP_ER_L1      "ALL TANKS ARE ERASED"
-#define RP_ER_L2      "ALL SAND DOLLARS TOO"
-#define RP_ER_L3      "THIS CANNOT BE UNDONE"
-#define RP_ER_BOX     "ALSO FORGET WI-FI"
-#define RP_WIFI_KEPT  "WI-FI IS KEPT"
-#define RP_WIFI_GONE  "WI-FI WILL BE FORGOTTEN"
-#define RP_HO_TITLE   "ARE YOU SURE?"
-#define RP_HO_L1      "HOLD THE BUTTON 3 SECONDS"
-#define RP_HO_L2      "LET GO TO STOP"
-#define RP_HO_BTN     "HOLD TO ERASE"
-#define RP_HO_BTN2    "KEEP HOLDING"
-#define RP_RF_TITLE   "COULD NOT ERASE"
-#define RP_RF_L1      "NOTHING WAS CHANGED"
-#define RP_RF_L2      "YOUR TANKS ARE SAFE"
-#define RP_RF_L3      "YOU CAN TRY AGAIN"
-#define RP_EG_TITLE   "ERASING"
-#define RP_EG_L1      "DO NOT UNPLUG"
-#define RP_EG_L2      "THE TANK WILL RESTART"
+#define RP_CH_TITLE   "重新开始?"
+#define RP_CH_TANK    "重置当前鱼缸"
+#define RP_CH_TANK1   "保留沙币余额"
+#define RP_CH_TANK2   "保留其他鱼缸"
+#define RP_CH_ERASE   "清除全部数据"
+#define RP_CH_ERASE1  "删除所有鱼缸"
+#define RP_CH_ERASE2  "同时清空沙币"
+#define RP_TANK_TITLE "重置当前鱼缸?"
+#define RP_TANK_L1    "用两条新幼鱼重新开始"
+#define RP_TANK_L2    "保留沙币余额"
+#define RP_TANK_L3    "保留其他鱼缸"
+#define RP_ER_TITLE   "清除全部数据?"
+#define RP_ER_L1      "删除所有鱼缸"
+#define RP_ER_L2      "同时清空沙币"
+#define RP_ER_L3      "此操作不可恢复"
+#define RP_ER_BOX     "同时忘记WI-FI"
+#define RP_WIFI_KEPT  "保留WI-FI配置"
+#define RP_WIFI_GONE  "将清除WI-FI配置"
+#define RP_HO_TITLE   "确定要清除吗?"
+#define RP_HO_L1      "长按按钮3秒确认"
+#define RP_HO_L2      "松手即可取消"
+#define RP_HO_BTN     "长按清除"
+#define RP_HO_BTN2    "请继续按住"
+#define RP_RF_TITLE   "清除失败"
+#define RP_RF_L1      "数据未发生改变"
+#define RP_RF_L2      "您的鱼缸完好无损"
+#define RP_RF_L3      "可以重试"
+#define RP_EG_TITLE   "正在清除"
+#define RP_EG_L1      "请勿断电"
+#define RP_EG_L2      "鱼缸即将重启"
 /* RESET THIS TANK?'s page: what never moves (tank_paint), and the timeout's bar over it (rp_bar) - apart, so the page can
    be kept as a picture and only the bar drawn each frame (THE PROMPT BAKED, below) */
 static void rp_bar(ctx_t *c, int X, int Y, int W, int H, float frac) {   /* the prompt lets itself go: a bar draining toward the timeout */
@@ -13915,8 +14036,8 @@ static void tank_paint(ctx_t *c) {
     draw_text(c, X + (W - text_w(RP_TANK_L2, 2)) / 2, Y + 78, 2, 0x9fd8e2, RP_TANK_L2);
     draw_text(c, X + (W - text_w(RP_TANK_L3, 2)) / 2, Y + 98, 2, 0x9fd8e2, RP_TANK_L3);
     /* NO is the calm one; YES wears the stress red */
-    button(c, RENDER_CONFIRM_NO_X,  RENDER_CONFIRM_BTN_Y, RENDER_CONFIRM_BTN_W, RENDER_CONFIRM_BTN_H, 0x1c2f36, 0x9fd8e2, "NO", 3);
-    button(c, RENDER_CONFIRM_YES_X, RENDER_CONFIRM_BTN_Y, RENDER_CONFIRM_BTN_W, RENDER_CONFIRM_BTN_H, 0x7a2028, 0xf25b65, "YES", 3);
+    button(c, RENDER_CONFIRM_NO_X,  RENDER_CONFIRM_BTN_Y, RENDER_CONFIRM_BTN_W, RENDER_CONFIRM_BTN_H, 0x1c2f36, 0x9fd8e2, "取消", 3);
+    button(c, RENDER_CONFIRM_YES_X, RENDER_CONFIRM_BTN_Y, RENDER_CONFIRM_BTN_W, RENDER_CONFIRM_BTN_H, 0x7a2028, 0xf25b65, "确定", 3);
 }
 void render_confirm_reset(uint16_t *fb, int stride, float frac) {   /* the page drawn whole (the pictures, the selftests) */
     ctx_t c = ctx_page(fb, stride);              /* ignores night dimming, like the card */
@@ -14203,19 +14324,19 @@ bool render_reset_text_fits(void) {
 void render_battery_info(uint16_t *fb, int stride, const bat_info_t *bi, double clock) {
     ctx_t c = ctx_full(fb, stride, 1.0f);
     bool pw = BAT_ON_POWER(bi->state);
-    char lab[3][16], val[3][32], d[16]; int nr = 0;
+    char lab[3][24], val[3][40], d[16]; int nr = 0;
     if (bi->since_min >= 0) {
-        snprintf(lab[nr], sizeof lab[nr], pw ? "PLUGGED IN" : "UNPLUGGED");
-        if (bi->since_min < 1) snprintf(val[nr], sizeof val[nr], "JUST NOW");
-        else { battery_fmt_dur(d, sizeof d, bi->since_min); snprintf(val[nr], sizeof val[nr], "%s AGO", d); }
+        snprintf(lab[nr], sizeof lab[nr], pw ? "接入电源" : "拔掉电源");
+        if (bi->since_min < 1) snprintf(val[nr], sizeof val[nr], "刚刚");
+        else { battery_fmt_dur(d, sizeof d, bi->since_min); snprintf(val[nr], sizeof val[nr], "%s前", d); }
         nr++;
     }
     if (!pw && bi->awake_min >= 0) {
-        snprintf(lab[nr], sizeof lab[nr], "SCREEN ON");
+        snprintf(lab[nr], sizeof lab[nr], "亮屏时长");
         battery_fmt_dur(val[nr], sizeof val[nr], bi->awake_min); nr++;
     }
     if (bi->life_min > 0) {
-        snprintf(lab[nr], sizeof lab[nr], "BATTERY LIFE");
+        snprintf(lab[nr], sizeof lab[nr], "预计续航");
         battery_fmt_dur(d, sizeof d, bi->life_min); snprintf(val[nr], sizeof val[nr], "~%s", d); nr++;
     }
     const int W = 336, H = (bi->mv > 0 ? 170 : 154) + nr * 26, X = (TANK_W - W) / 2, Y = (TANK_H - H) / 2;
@@ -14230,15 +14351,15 @@ void render_battery_info(uint16_t *fb, int stride, const bat_info_t *bi, double 
     draw_battery(&c, gx + bolt, gy, BW, BH, 2, bi->pct / 100.0f, bi->state, clock);
     draw_text(&c, gx + bolt + BW + 6 + 20, gy + (BH - 7 * TS) / 2, TS, 0xffffff, pct);
     /* the state, then what it means in time */
-    const char *st = bi->state == BAT_CHARGING ? "CHARGING" : bi->state == BAT_FULL ? "FULLY CHARGED"
-                   : bi->state == BAT_PLUGGED ? "PLUGGED IN" : "ON BATTERY";
+    const char *st = bi->state == BAT_CHARGING ? "充电中" : bi->state == BAT_FULL ? "已充满"
+                   : bi->state == BAT_PLUGGED ? "已接电源" : "电池供电";
     draw_text(&c, X + (W - text_w(st, 3)) / 2, Y + 78, 3, 0xffffff, st);
-    char est[48];
-    if (bi->state == BAT_CHARGING) { battery_fmt_dur(d, sizeof d, bi->left_min); snprintf(est, sizeof est, "FULL IN ABOUT %s", d); }
-    else if (bi->state == BAT_FULL) snprintf(est, sizeof est, "READY TO UNPLUG");
-    else if (bi->state == BAT_PLUGGED) snprintf(est, sizeof est, "NOT CHARGING RIGHT NOW");
-    else if (bi->left_min < 5) snprintf(est, sizeof est, "ALMOST EMPTY");
-    else { battery_fmt_dur(d, sizeof d, bi->left_min); snprintf(est, sizeof est, "ABOUT %s LEFT", d); }
+    char est[64];
+    if (bi->state == BAT_CHARGING) { battery_fmt_dur(d, sizeof d, bi->left_min); snprintf(est, sizeof est, "约%s后充满", d); }
+    else if (bi->state == BAT_FULL) snprintf(est, sizeof est, "可拔下电源");
+    else if (bi->state == BAT_PLUGGED) snprintf(est, sizeof est, "当前未在充电");
+    else if (bi->left_min < 5) snprintf(est, sizeof est, "电量即将耗尽");
+    else { battery_fmt_dur(d, sizeof d, bi->left_min); snprintf(est, sizeof est, "预计剩余%s", d); }
     draw_text(&c, X + (W - text_w(est, 2)) / 2, Y + 110, 2, 0x9fd8e2, est);
     rect_fill(&c, X + 20, Y + 138, W - 40, 1, 0x1c2f36);
     for (int i = 0; i < nr; i++) {
@@ -15699,14 +15820,14 @@ void render_milestones(const tank_t *t, uint16_t *fb, int stride) {
     }
     if (progression_bowl_has()) {                /* THE WAITING ROW (0.4.2): who is in the travel bowl, in words; a tap: its card */
         const int top = MSP_ROW_Y0 + MSP_WAIT_ROW * MSP_ROW_H;
-        char l[32]; snprintf(l, sizeof l, "%s WAITS IN THE BOWL", progression_bowl_name());
+        char l[48]; snprintf(l, sizeof l, "%s 在旅行碗中", progression_bowl_name());
         bowl_icon(&c, MSP_FISH_X - BOWL_ICON / 2, top + MSP_ROW_MID - BOWL_ICON / 2, true);
         draw_text(&c, 92, top + (MSP_ROW_H >= 40 ? 3 : 1), 2, 0xffffff, l);
-        draw_text(&c, 92, top + (MSP_ROW_H >= 40 ? 22 : 17), 2, MSP_TEAL, "TAP HERE TO LET IT IN");
+        draw_text(&c, 92, top + (MSP_ROW_H >= 40 ? 22 : 17), 2, MSP_TEAL, "点击放入鱼缸");
     }
     /* the tank's row (its sand dollar and balance went to the foot's UPGRADES, 0.4) */
     for (int x = 24; x < PAGE_W - 24; x++) px_blend(&c, x, MSP_TANK_Y - 4, MSP_DIM, 200);
-    draw_text(&c, MSP_TNAME_X, MSP_TANK_Y + 2, 2, MSP_TEAL, "TANK");
+    draw_text(&c, MSP_TNAME_X, MSP_TANK_Y + 2, 2, MSP_TEAL, "鱼缸");
     for (int k = 0; k < POP_CAP; k++)        /* population strip: who is here, who could still arrive */
 #ifdef TANK_P4                                    /* (the big screens: ten places, in two rows of five - one row ran under the TANK badges) */
         fish_glyph(&c, MSP_TNAME_X + 4 + (k % 5) * 14, MSP_TANK_Y + 26 + (k / 5) * 10, 2.8f, k < t->n_fish ? MSP_TEAL : MSP_DIM);
@@ -16684,7 +16805,7 @@ static bool shp_fry(const tank_t *t) { return progression_fry_for_sale(t); }
 /* THE SHOP'S AREAS (0.4.1; Strato 11-04, the look from working-assets/shop-navigation-v1): DECORATIONS, CRITTERS and
  * BACKGROUNDS, each a square tab in the foot, three rows a page. A row is an item (0..), the FRY (-1: CRITTERS' first
  * while one is for sale) or a background (SHP_ROW_BG + bg). The pumpkin's row shows while this build sells it (or owned). */
-static const char *const SHP_AREA_NAME[SHP_AREAS] = { "DECORATIONS", "CRITTERS", "BACKGROUNDS" };
+static const char *const SHP_AREA_NAME[SHP_AREAS] = { "装饰品", "水族伙伴", "背景" };
 #define SHP_ROW_BG  SHOP_ROW_BG
 #define SHP_MODAL_BG 200             /* g_shp_modal: a background's modal (+ bg) */
 static int g_shp_area;
@@ -17125,7 +17246,7 @@ void render_shop(const tank_t *t, uint16_t *fb, int stride) {
     ctx_t c = ctx_page(fb, stride);
     rect_fill(&c, -PAGE_X, -PAGE_Y, TANK_W, TANK_H, MSP_INK);
     blit_icon(&c, SHP_COIN_X, SHP_COIN_Y, &icon_shop_sand_dollar_64, 255);
-    draw_text(&c, SHP_HEAD_X, SHP_COIN_Y + 6, 2, MSP_TEAL, "SAND DOLLARS");
+    draw_text(&c, SHP_HEAD_X, SHP_COIN_Y + 6, 2, MSP_TEAL, "沙币");
     char bal[16]; snprintf(bal, sizeof bal, "%d", (int)t->sd_balance);
     draw_text(&c, SHP_HEAD_X, SHP_COIN_Y + 28, 4, 0xffffff, bal);
     for (int x = 24; x < PAGE_W - 24; x++) px_blend(&c, x, SHP_ROW_Y0 - 10, MSP_DIM, 200);
@@ -17152,20 +17273,20 @@ void render_shop(const tank_t *t, uint16_t *fb, int stride) {
         draw_text(&c, 76, top + 2, 2, 0xffffff, it->name);
         const bool up = shp_upgradable(t, i), up_can = up && t->sd_balance >= progression_next_price(t, i);   /* (A PIECE IN STAGES, above) */
         if (progression_stages(i) > 1) shp_stage_squares(&c, 76 + text_w(it->name, 2) + 10, top + 4, 9, t, i);
-        if (shelved) draw_text(&c, 76, top + 20, 2, MSP_TEAL, "ON THE SHELF");
+        if (shelved) draw_text(&c, 76, top + 20, 2, MSP_TEAL, "已收起");
         else if (up) price_tag(&c, 76, top + 20, progression_next_price(t, i), up_can ? MSP_TEAL : MSP_QUIET);
-        else if (owned) draw_text(&c, 76, top + 20, 2, MSP_TEAL, "IN THE TANK");
+        else if (owned) draw_text(&c, 76, top + 20, 2, MSP_TEAL, "已在缸中");
         else price_tag(&c, 76, top + 20, it->price, can ? MSP_TEAL : MSP_QUIET);
-        if (up && up_can) { button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_TEAL, MSP_TEAL, "UPGRADE", 2);
-                            draw_text(&c, SHP_BTN_X + (SHP_BTN_W - text_w("UPGRADE", 2)) / 2, top + (SHP_BTN_H - 14) / 2, 2, MSP_INK, "UPGRADE"); }
-        else if (up) button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, 0x1c2f36, MSP_DIM, "UPGRADE", 2);
-        else if (shelved && full) button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, 0x1c2f36, MSP_DIM, "PUT BACK", 2);    /* (dim: its modal says why) */
-        else if (shelved) { button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_TEAL, MSP_TEAL, "PUT BACK", 2);          /* live: one tap returns it */
-                       draw_text(&c, SHP_BTN_X + (SHP_BTN_W - text_w("PUT BACK", 2)) / 2, top + (SHP_BTN_H - 14) / 2, 2, MSP_INK, "PUT BACK"); }
-        else if (owned) button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_INK, MSP_DIM, "IN TANK", 2);
-        else if (can) { button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_TEAL, MSP_TEAL, "UNLOCK", 2);
-                        draw_text(&c, SHP_BTN_X + (SHP_BTN_W - text_w("UNLOCK", 2)) / 2, top + (SHP_BTN_H - 14) / 2, 2, MSP_INK, "UNLOCK"); }
-        else           button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, 0x1c2f36, MSP_DIM, "UNLOCK", 2);
+        if (up && up_can) { button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_TEAL, MSP_TEAL, "升级", 2);
+                            draw_text(&c, SHP_BTN_X + (SHP_BTN_W - text_w("升级", 2)) / 2, top + (SHP_BTN_H - 14) / 2, 2, MSP_INK, "升级"); }
+        else if (up) button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, 0x1c2f36, MSP_DIM, "升级", 2);
+        else if (shelved && full) button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, 0x1c2f36, MSP_DIM, "放回", 2);    /* (dim: its modal says why) */
+        else if (shelved) { button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_TEAL, MSP_TEAL, "放回", 2);          /* live: one tap returns it */
+                       draw_text(&c, SHP_BTN_X + (SHP_BTN_W - text_w("放回", 2)) / 2, top + (SHP_BTN_H - 14) / 2, 2, MSP_INK, "放回"); }
+        else if (owned) button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_INK, MSP_DIM, "在缸中", 2);
+        else if (can) { button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, MSP_TEAL, MSP_TEAL, "解锁", 2);
+                        draw_text(&c, SHP_BTN_X + (SHP_BTN_W - text_w("解锁", 2)) / 2, top + (SHP_BTN_H - 14) / 2, 2, MSP_INK, "解锁"); }
+        else           button(&c, SHP_BTN_X, top, SHP_BTN_W, SHP_BTN_H, 0x1c2f36, MSP_DIM, "解锁", 2);
     }
     shop_foot(&c);                                            /* ?, the three areas, X (0.4.1) */
     if (g_shp_modal < 0 && !g_shp_earn) return;
@@ -17178,10 +17299,10 @@ void render_shop(const tank_t *t, uint16_t *fb, int stride) {
         const int Y = SHP_EARN_MODAL_Y, H = SHP_EARN_MODAL_H;
         rect_fill(&c, X, Y, W, H, 0x04141a);
         rect_edge(&c, X, Y, W, H, MSP_TEAL); rect_edge(&c, X + 1, Y + 1, W - 2, H - 2, 0x1c2f36);
-        draw_text(&c, X + (W - text_w("HOW TO EARN", 3)) / 2, Y + 14, 3, 0xffffff, "HOW TO EARN");
+        draw_text(&c, X + (W - text_w("如何赚取沙币", 3)) / 2, Y + 14, 3, 0xffffff, "如何赚取沙币");
         const char *const *lines = progression_sd_earn_lines();
         for (int i = 0; lines[i]; i++) draw_text(&c, X + 14, Y + 50 + i * 24, 2, MSP_TEAL, lines[i]);
-        draw_text(&c, X + (W - text_w("TAP TO CLOSE", 2)) / 2, Y + H - 24, 2, MSP_QUIET, "TAP TO CLOSE");
+        draw_text(&c, X + (W - text_w("点击关闭", 2)) / 2, Y + H - 24, 2, MSP_QUIET, "点击关闭");
         return;
     }
     if (g_shp_modal == SHP_MODAL_FRY) { shop_fry_modal(&c, t, fb, stride); return; }
@@ -17198,17 +17319,17 @@ void render_shop(const tank_t *t, uint16_t *fb, int stride) {
         draw_text(&c, X + (W - text_w(w1, 2)) / 2, Y + 118, 2, MSP_TEAL, w1);
         draw_text(&c, X + (W - text_w(w2, 2)) / 2, Y + 138, 2, MSP_TEAL, w2);
         const int bx = X + (W - MSP_HOW_W) / 2, by = Y + H - 12 - MSP_HOW_H;
-        if (now) draw_text(&c, X + (W - text_w("IN USE", 2)) / 2, by + 8, 2, MSP_TEAL, "IN USE");
-        else if (owned) { button(&c, bx, by, MSP_HOW_W, MSP_HOW_H, MSP_TEAL, MSP_TEAL, "USE", 2);
-                          draw_text(&c, bx + (MSP_HOW_W - text_w("USE", 2)) / 2, by + (MSP_HOW_H - 14) / 2, 2, MSP_INK, "USE"); }
+        if (now) draw_text(&c, X + (W - text_w("使用中", 2)) / 2, by + 8, 2, MSP_TEAL, "使用中");
+        else if (owned) { button(&c, bx, by, MSP_HOW_W, MSP_HOW_H, MSP_TEAL, MSP_TEAL, "使用", 2);
+                          draw_text(&c, bx + (MSP_HOW_W - text_w("使用", 2)) / 2, by + (MSP_HOW_H - 14) / 2, 2, MSP_INK, "使用"); }
         else {
             char line[32]; snprintf(line, sizeof line, "%d", SD_PRICE_BG);
             int pw = 20 + text_w(line, 2);
             price_tag(&c, X + (W - pw) / 2, Y + 164, SD_PRICE_BG, can ? 0xffffff : MSP_QUIET);
             if (!can) have_line(&c, X, W, Y + 184, (int)t->sd_balance);
-            if (can) { button(&c, bx, by, MSP_HOW_W, MSP_HOW_H, MSP_TEAL, MSP_TEAL, "UNLOCK", 2);
-                       draw_text(&c, bx + (MSP_HOW_W - text_w("UNLOCK", 2)) / 2, by + (MSP_HOW_H - 14) / 2, 2, MSP_INK, "UNLOCK"); }
-            else button(&c, bx, by, MSP_HOW_W, MSP_HOW_H, 0x1c2f36, MSP_DIM, "UNLOCK", 2);
+            if (can) { button(&c, bx, by, MSP_HOW_W, MSP_HOW_H, MSP_TEAL, MSP_TEAL, "解锁", 2);
+                       draw_text(&c, bx + (MSP_HOW_W - text_w("解锁", 2)) / 2, by + (MSP_HOW_H - 14) / 2, 2, MSP_INK, "解锁"); }
+            else button(&c, bx, by, MSP_HOW_W, MSP_HOW_H, 0x1c2f36, MSP_DIM, "解锁", 2);
         }
         return;
     }
@@ -17475,11 +17596,11 @@ void render_sd_toast(const tank_t *t, uint16_t *fb, int stride) {
  * end - Bananna on Discord, light sensitive: "even the 30% brightness can be
  * a bit bright"). */
 /* (the page's numbers, SET_*: render.h) */
-static const char *const SET_LIGHT[LIGHT_IDLE_N + 1] = { "DOUBLE-TAP",   /* MANUAL, the default: the row says how the light is worked */
-    "5 SEC", "15 SEC", "30 SEC", "1 MIN", "3 MIN", "5 MIN", "10 MIN", "30 MIN" };
-static const char *const SET_FEED[2]   = { "ON", "OFF" };          /* the default first */
+static const char *const SET_LIGHT[LIGHT_IDLE_N + 1] = { "双击手动",   /* MANUAL, the default: the row says how the light is worked */
+    "5秒", "15秒", "30秒", "1分钟", "3分钟", "5分钟", "10分钟", "30分钟" };
+static const char *const SET_FEED[2]   = { "开", "关" };          /* the default first */
 #if TANK_WORN
-static const char *const SET_SCREEN[2] = { "NORMAL", "TURNED" };   /* the default first */
+static const char *const SET_SCREEN[2] = { "正常", "翻转" };   /* the default first */
 #endif
 
 static void link_glyph(ctx_t *c, int x, int y, uint32_t rgb);   /* the link mode section, at the end */
@@ -17562,7 +17683,7 @@ static void set_screen_icon(ctx_t *c, int cx, int cy, bool turned, uint32_t rgb)
 int  render_gfx_level(void) { return RENDER_GFX_HIGH - s_gfx_down; }
 void render_set_gfx_level(int level) { s_gfx_down = (uint8_t)(level >= RENDER_GFX_LOW && level <= RENDER_GFX_HIGH ? RENDER_GFX_HIGH - level : 0); }   /* (anything else HIGH) */
 bool render_gfx_low(void) { return s_gfx_down == GFX_LOW_DOWN; }
-const char *render_gfx_name(void) { return s_gfx_down == GFX_LOW_DOWN ? "LOW" : s_gfx_down == GFX_MEDIUM_DOWN ? "MEDIUM" : "HIGH"; }
+const char *render_gfx_name(void) { return s_gfx_down == GFX_LOW_DOWN ? "低" : s_gfx_down == GFX_MEDIUM_DOWN ? "中" : "高"; }
 void render_settings_box(int which, int *x, int *y, int *w, int *h) {
     if (which >= SET_BOX_UPDATES && which <= SET_BOX_CLOSE) { *x = SET_NAV_X(which); *y = SET_NAV_Y; *w = *h = SET_NAV_SQ; return; }
     *x = which == SET_BOX_GFX ? SET_TILE_X1 : SET_TILE_X0; *y = SET_SEG_Y(SET_ROW5_Y); *w = SET_TILE_W; *h = SET_SEG_H;
@@ -17583,13 +17704,13 @@ static void set_tile_box(ctx_t *c, int which, bool on, const char *what, const c
 static void set_tiles(ctx_t *c, const tank_t *t) {
     const int lv = render_gfx_level(), y = SET_SEG_Y(SET_ROW5_Y);
 #if TANK_WORN
-    set_tile_box(c, SET_BOX_TILE, false, "SCREEN", SET_SCREEN[t->screen_turned ? 1 : 0]);
+    set_tile_box(c, SET_BOX_TILE, false, "屏幕方向", SET_SCREEN[t->screen_turned ? 1 : 0]);
     set_screen_icon(c, SET_TILE_X0 + 24, y + SET_SEG_H / 2, t->screen_turned, MSP_TEAL);
 #else
-    set_tile_box(c, SET_BOX_TILE, t->orient_lock, "ROTATION", t->orient_lock ? "LOCKED" : "UNLOCKED");
+    set_tile_box(c, SET_BOX_TILE, t->orient_lock, "屏幕旋转", t->orient_lock ? "已锁定" : "自动");
     set_lock_icon(c, SET_TILE_X0 + 24, y + SET_SEG_H / 2 + 1, t->orient_lock, t->orient_lock ? MSP_INK : MSP_TEAL);
 #endif
-    set_tile_box(c, SET_BOX_GFX, false, "GRAPHICS", render_gfx_name());   /* A DOOR (0.4.2): its page has QUALITY and VIGNETTE; the tile says the level */
+    set_tile_box(c, SET_BOX_GFX, false, "画面显示", render_gfx_name());   /* A DOOR (0.4.2): its page has QUALITY and VIGNETTE; the tile says the level */
     set_gfx_icon(c, SET_TILE_X1 + 10, y + SET_SEG_H / 2, lv, MSP_TEAL);   /* (bars filled: three HIGH, two MEDIUM, one LOW) */
     for (int i = 0; i < 7; i++) rect_fill(c, SET_TILE_X1 + SET_TILE_W - 19 + i, y + SET_SEG_H / 2 - (6 - i), 1, 2 * (6 - i) + 1, MSP_TEAL);   /* it opens: LIGHTS OUT's arrow */
 }
@@ -17600,8 +17721,8 @@ static void set_tiles(ctx_t *c, const tank_t *t) {
  * middle of the settings foot's band. A change is the setting at once (the port saves it: SET_TAP_GFX / SET_TAP_VIG); the tank takes it
  * up at its next frame, and the grass loop is baked again - so while this page is up the platform bakes it behind the page
  * (render_gfx_settle, the LOADING page's way: two moments a frame) and the page says ONE MOMENT until the loop is whole. */
-static const char *const GFXP_Q[3] = { "LOW", "MEDIUM", "HIGH" };
-#define GFXP_NOTE_Y   SET_ROW3_Y                 /* ONE MOMENT: the third row's line, centred */
+static const char *const GFXP_Q[3] = { "低", "中", "高" };
+#define GFXP_NOTE_Y   SET_ROW4_Y                 /* ONE MOMENT: the fourth row's line, centred */
 #define GFXP_BACK_W   MSP_CLOSE_W                /* BACK: a text button in the settings foot's own band (SET_NAV_Y, its squares' height), centred - */
 #define GFXP_BACK_X   ((PAGE_W - GFXP_BACK_W) / 2)   /* inside the glass on every board, the bowl too (the ADVANCED page's BACK corner is on its circle) */
 bool render_gfx_page(void) { return s_gfxp; }
@@ -17618,30 +17739,31 @@ void render_gfx_page_box(int which, int *x, int *y, int *w, int *h) {
 }
 static void gfx_page_draw(ctx_t *c) {
     rect_fill(c, -PAGE_X, -PAGE_Y, TANK_W, TANK_H, MSP_INK);
-    draw_text(c, (PAGE_W - text_w("GRAPHICS", 3)) / 2, SET_TITLE_Y, 3, 0xffffff, "GRAPHICS");
-    set_row(c, SET_ROW1_Y, "QUALITY", GFXP_Q, 3, render_gfx_level() - RENDER_GFX_LOW);
-    set_row(c, SET_ROW2_Y, "VIGNETTE", SET_FEED, 2, render_vignette() ? 0 : 1);
-    if (render_gfx_waiting()) { draw_text(c, (PAGE_W - text_w("ONE MOMENT", 2)) / 2, GFXP_NOTE_Y, 2, 0xffffff, "ONE MOMENT"); s_gfx_busy_seen = true; }
-    button(c, GFXP_BACK_X, SET_NAV_Y, GFXP_BACK_W, SET_NAV_SQ, 0x1c2f36, MSP_TEAL, "BACK", 2);
+    draw_text(c, (PAGE_W - text_w("画面显示", 3)) / 2, SET_TITLE_Y, 3, 0xffffff, "画面显示");
+    set_row(c, SET_ROW1_Y, "画质", GFXP_Q, 3, render_gfx_level() - RENDER_GFX_LOW);
+    set_row(c, SET_ROW2_Y, "暗角", SET_FEED, 2, render_vignette() ? 0 : 1);
+    set_row(c, SET_ROW3_Y, "棱镜镜像", SET_FEED, 2, render_prism() ? 0 : 1);
+    if (render_gfx_waiting()) { draw_text(c, (PAGE_W - text_w("请稍候", 2)) / 2, GFXP_NOTE_Y, 2, 0xffffff, "请稍候"); s_gfx_busy_seen = true; }
+    button(c, GFXP_BACK_X, SET_NAV_Y, GFXP_BACK_W, SET_NAV_SQ, 0x1c2f36, MSP_TEAL, "返回", 2);
 }
 void render_settings(const tank_t *t, uint16_t *fb, int stride, int bright_pct, int volume) {
     ctx_t c = ctx_page(fb, stride);
     if (s_gfxp) { gfx_page_draw(&c); return; }   /* its GRAPHICS face */
     rect_fill(&c, -PAGE_X, -PAGE_Y, TANK_W, TANK_H, MSP_INK);
-    draw_text(&c, (PAGE_W - text_w("SETTINGS", 3)) / 2, SET_TITLE_Y, 3, 0xffffff, "SETTINGS");
-    set_slider(&c, SET_ROW1_Y, "BRIGHTNESS", SET_BRT_MIN, bright_pct);
-    set_slider(&c, SET_ROW2_Y, "VOLUME", 0, volume);
+    draw_text(&c, (PAGE_W - text_w("设置", 3)) / 2, SET_TITLE_Y, 3, 0xffffff, "设置");
+    set_slider(&c, SET_ROW1_Y, "屏幕亮度", SET_BRT_MIN, bright_pct);
+    set_slider(&c, SET_ROW2_Y, "音量", 0, volume);
     /* LIGHTS OUT: < the choice > */
     {
         int ch = tank_light_choice(t), y = SET_SEG_Y(SET_ROW3_Y);
         int bx = SET_SEG_X + SET_ARW_W + 4, bw = SET_SPAN_W - 2 * (SET_ARW_W + 4);
-        draw_text(&c, SET_LABEL_X, SET_ROW3_Y, 2, MSP_TEAL, "LIGHTS OUT");
+        draw_text(&c, SET_LABEL_X, SET_ROW3_Y, 2, MSP_TEAL, "自动关灯");
         set_arrow(&c, SET_SEG_X, y, false, ch > 0);
         button(&c, bx, y, bw, SET_SEG_H, MSP_TEAL, MSP_TEAL, "", 2);
         draw_text(&c, bx + (bw - text_w(SET_LIGHT[ch], 2)) / 2, y + (SET_SEG_H - 14) / 2, 2, MSP_INK, SET_LIGHT[ch]);
         set_arrow(&c, SET_SEG_X + SET_SPAN_W - SET_ARW_W, y, true, ch < LIGHT_IDLE_N);
     }
-    set_row(&c, SET_ROW4_Y, "AUTO FEED", SET_FEED, 2, t->autofeed_off ? 1 : 0);
+    set_row(&c, SET_ROW4_Y, "自动投喂", SET_FEED, 2, t->autofeed_off ? 1 : 0);
     /* the tile row (0.4.2): ROTATION (0.3.2: the picture turns over with the tank, unless locked) or, on the watch,
        SCREEN (2026-10-02: the way up of a watch worn either way round - TURNED for buttons toward the elbow; the
        picture turns as the finger lifts) | GRAPHICS */
@@ -17733,6 +17855,11 @@ int render_gfx_page_tap(float x, float y, int *value) {
         if (k < 0 || x >= SET_SEG_X + SET_SEG_DX + SET_SEG_W + 12) return SET_TAP_NONE;
         *value = k == 0; return SET_TAP_VIG;
     }
+    if (y >= SET_SEG_Y(SET_ROW3_Y) - 12 && y < SET_SEG_Y(SET_ROW4_Y) - 12) {
+        const int k = set_segment(x, 2);
+        if (k < 0 || x >= SET_SEG_X + SET_SEG_DX + SET_SEG_W + 12) return SET_TAP_NONE;
+        *value = k == 0; return SET_TAP_PRISM;
+    }
     return SET_TAP_NONE;
 }
 #define GFXP_HIT 200                             /* (a press on the GRAPHICS page, in s_set_hit: GFXP_HIT + what * 8 + value - never a settings row's) */
@@ -17801,6 +17928,10 @@ int render_settings_touch(tank_t *t, float x, float y, bool down, int *value) {
             } else if (what == SET_TAP_VIG) {                  /* VIGNETTE: ON (1, the default) / OFF; the same */
                 changed = (v != 0) != render_vignette(); render_set_vignette(v != 0);
                 r = SET_TAP_VIG; *value = v;
+            } else if (what == SET_TAP_PRISM) {                /* PRISM: horizontal mirror for NPBS cube; immediate */
+                render_set_prism(v != 0);
+                s_set_turn_at = t->clock; s_set_turn_on = true;
+                r = SET_TAP_PRISM; *value = v;
             }
             if (changed) render_gfx_owe(t);   /* ONE MOMENT, from the next frame drawn */
         }
@@ -18801,17 +18932,18 @@ static void sh_lock_btn(ctx_t *c, int x, int y, bool locked) {
 void render_touch_lock_hint(uint16_t *fb, int stride) {    /* a tap on a locked tank: what happened and the way back */
     ctx_t c = ctx_frame(fb, stride);
 #if PT_SWITCH_OFF                                           /* (the Tab5, 0.4.4: one tap of its side button restarts it, and a restart unlocks) */
-    const char *l1 = "TOUCH IS LOCKED", *l2 = "TAP THE SIDE BUTTON TO UNLOCK";
+    const char *l1 = "触控已锁定", *l2 = "按侧键解锁";
 #else
-    const char *l1 = "TOUCH IS LOCKED", *l2 = "PRESS BOOT TWICE TO UNLOCK";
+    const char *l1 = render_prism() ? "棱镜模式-触控已锁" : "触控已锁定";
+    const char *l2 = render_prism() ? "长按KEY3退出棱镜" : "连按两次BOOT解锁";
 #endif
     int tw = text_w(l1, 2) > text_w(l2, 1) ? text_w(l1, 2) : text_w(l2, 1);
-    int w = 14 + 16 + 12 + tw + 14, h = 46, x = (TANK_W - w) / 2, y = TANK_H * 62 / 100;
+    int w = 14 + 16 + 12 + tw + 14, h = 48, x = (TANK_W - w) / 2, y = TANK_H * 62 / 100;
     for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) px_blend(&c, x + i, y + j, 0x0b0f12, 225);
     rect_fill(&c, x, y, w, 1, MSP_TEAL); rect_fill(&c, x, y + h - 1, w, 1, MSP_TEAL);
     rect_fill(&c, x, y, 1, h, MSP_TEAL); rect_fill(&c, x + w - 1, y, 1, h, MSP_TEAL);
     sh_padlock(&c, x + 14 + 6, y + h / 2 + 2, true, MSP_TEAL, 0x0b0f12);
-    draw_text(&c, x + 14 + 16 + 12, y + 9, 2, 0xffffff, l1);
+    draw_text(&c, x + 14 + 16 + 12, y + 8, 2, 0xffffff, l1);
     draw_text(&c, x + 14 + 16 + 12, y + 29, 1, MSP_TEAL, l2);
 }
 /* MOVE (0.3.9.3, art approved by Strato): a tank held on the shelf lifts out of its place - raised, framed in teal - the
@@ -18892,19 +19024,19 @@ void render_shelf(uint16_t *fb, int stride, const shelf_slot_t slot[8], int page
     sh_wall(&c);
     const bool moving = g_sh_moving;
     if (moving) {                                          /* MOVE: the title names the tank in hand */
-        char t[32]; snprintf(t, sizeof t, "MOVE %s", g_sh_move_name);
+        char t[48]; snprintf(t, sizeof t, "移动 %s", g_sh_move_name);
         draw_text(&c, (TANK_W - text_w(t, 2)) / 2, SH_TITLE_Y + 4, 2, 0xffffff, t);
     } else {
-    const int tx = (TANK_W - text_w("MY TANKS", 3)) / 2;   /* (alone since 0.4.2: the padlock is in the icon foot) */
+    const int tx = (TANK_W - text_w("我的鱼缸", 3)) / 2;   /* (alone since 0.4.2: the padlock is in the icon foot) */
     if (progression_bowl_has()) {                          /* THE TRAVEL BOWL (0.4.2): a fish waits in it - said here, where the keeper
                                                               picks the tank it goes to, in the title's place and at the name
                                                               plates' size (two lines in the title's box, the padlock's height;
                                                               the longest name runs 6 px into the padlock's 14 px gap) */
-        char l[24]; snprintf(l, sizeof l, "%s WAITS", progression_bowl_name());
-        const int mx = tx + text_w("MY TANKS", 3) / 2;
+        char l[48]; snprintf(l, sizeof l, "%s 正在等待", progression_bowl_name());
+        const int mx = tx + text_w("我的鱼缸", 3) / 2;
         draw_text(&c, mx - text_w(l, 2) / 2, SH_TITLE_Y - 5, 2, 0xffffff, l);
-        draw_text(&c, mx - text_w("IN THE BOWL", 2) / 2, SH_TITLE_Y + 11, 2, 0xffffff, "IN THE BOWL");
-    } else draw_text(&c, tx, SH_TITLE_Y, 3, 0xffffff, "MY TANKS");
+        draw_text(&c, mx - text_w("在旅行碗中", 2) / 2, SH_TITLE_Y + 11, 2, 0xffffff, "在旅行碗中");
+    } else draw_text(&c, tx, SH_TITLE_Y, 3, 0xffffff, "我的鱼缸");
     }
     for (int row = 0; row < 2; row++)
         sh_plank(&c, SH_X0 - SH_OVER, sh_slot_y(row * 4) + SH_BOX_H, SH_ROW_W + 2 * SH_OVER);
@@ -18933,9 +19065,9 @@ void render_shelf(uint16_t *fb, int stride, const shelf_slot_t slot[8], int page
                 }
         sh_tank(&c, x, y, SH_TW, SH_IH, s->thumb, !now);
         if (now) {                                         /* the NOW tag over the lid (scale 2, 0.3.9.3) */
-            int w = text_w("NOW", 2) + 12, tx = x + (SH_TW - w) / 2, ty = y - 20;
+            int w = text_w("当前", 2) + 12, tx = x + (SH_TW - w) / 2, ty = y - 20;
             rect_fill(&c, tx, ty, w, 18, MSP_TEAL);
-            draw_text(&c, tx + 6, ty + 2, 2, MSP_INK, "NOW");
+            draw_text(&c, tx + 6, ty + 2, 2, MSP_INK, "当前");
         } else sh_rest_sign(&c, x + SH_TW - 13, y + SH_LID + 12, s->state);
         if (now && g_sh_touch_lock) {                      /* the locked glass: the padlock where the others wear their rest signs */
             int cx = x + SH_TW - 13, cy = y + SH_LID + 12;
@@ -18951,7 +19083,7 @@ void render_shelf(uint16_t *fb, int stride, const shelf_slot_t slot[8], int page
         }
         sh_plate(&c, x + SH_TW / 2, face + 1, s->name);
     }
-    if (moving) sh_footer(&c, "CANCEL", false, 0, "", page, pages);
+    if (moving) sh_footer(&c, "取消", false, 0, "", page, pages);
     else sh_icon_foot(&c, page, pages);
 }
 
@@ -19364,7 +19496,7 @@ void render_loading(uint16_t *fb, int stride, const char *name, double clock, co
     }
     char nm[24]; snprintf(nm, sizeof nm, "%s", name ? name : ""); for (char *p = nm; *p; p++) if (*p == '\n') *p = ' ';
     draw_text(&c, (TANK_W - text_w(nm, 2)) / 2, cy + R + 26, 2, 0xffffff, nm);
-    if (!line) line = "FILLING THE TANK";
+    if (!line) line = "正在注水";
     draw_text(&c, (TANK_W - text_w(line, 2)) / 2, cy + R + 48, 2, MSP_TEAL, line);
 }
 

@@ -123,6 +123,8 @@ void display_port_deep_sleep_pins(bool tp_awake_high) { (void)tp_awake_high; }
 void display_port_deep_sleep_bus(void) { }
 void display_port_deep_standby(void) { }
 void display_port_set_inverted(bool inverted) { s_inverted = inverted; }
+void display_port_set_prism(bool on) { (void)on; }
+bool display_port_prism(void) { return false; }
 void display_port_flush_prof(int64_t *wait_us, int64_t *send_us) { *wait_us = s_wait_us; *send_us = s_send_us; s_wait_us = s_send_us = 0; }
 
 /* a touch on the panel (its native px, 800 across, 1280 down) -> the tank px under it

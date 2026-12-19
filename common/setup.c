@@ -1290,7 +1290,7 @@ static void lines_c(uint16_t *fb, int stride, int y, int pitch, uint32_t rgb, co
 }
 static void nav(uint16_t *fb, int stride, bool top, const char *next_label, bool go) {
     int y = top ? SETUP_TOP_BTN_Y : SETUP_BTN_Y, w = top ? SETUP_TOP_BTN_W : SETUP_BTN_W;
-    render_button(fb, stride, top ? SETUP_TOP_BACK_X : SETUP_BACK_X, y, w, SETUP_BTN_H, C_KEY, C_DIM, s_rename ? "CANCEL" : "BACK", 2);
+    render_button(fb, stride, top ? SETUP_TOP_BACK_X : SETUP_BACK_X, y, w, SETUP_BTN_H, C_KEY, C_DIM, s_rename ? "取消" : "返回", 2);
     render_button(fb, stride, top ? SETUP_TOP_NEXT_X : SETUP_NEXT_X, y, w, SETUP_BTN_H,
                   go ? C_GO : C_INNER, go ? C_GO_E : C_EDGE, next_label, 2);
 }
@@ -1587,9 +1587,9 @@ static void panel(uint16_t *fb, int stride) {
 /* the name page's title: the first run's, the birth flow's, a fish's rename, a critter's (0.4.2: NAME the first time,
    RENAME once it has one - as it came in, so CANCEL's way back reads the same) */
 static const char *name_title(char *buf, size_t n) {
-    static const char *const CRIT_WORD[CRIT_NAME_N] = { "SNAIL", "SEA URCHIN", "CRAB", "SEAHORSE", "OCTOPUS" };   /* (CRIT_NAME_*) */
-    if (s_rename && s_crit >= 0) { snprintf(buf, n, "%s YOUR %s", s_old_name[0] ? "RENAME" : "NAME", CRIT_WORD[s_crit]); return buf; }
-    return s_lab ? "NAME YOUR FRY" : s_rename ? "RENAME YOUR FISH" : s_birth ? "NAME THE NEW FRY" : page_fish() == 0 ? "NAME THE FIRST FISH" : "NAME THE SECOND FISH";
+    static const char *const CRIT_WORD[CRIT_NAME_N] = { "螺蛳", "海胆", "螃蟹", "海马", "章鱼" };   /* (CRIT_NAME_*) */
+    if (s_rename && s_crit >= 0) { snprintf(buf, n, "%s%s", s_old_name[0] ? "重命名" : "命名", CRIT_WORD[s_crit]); return buf; }
+    return s_lab ? "给幼鱼起名" : s_rename ? "重命名小鱼" : s_birth ? "给新幼鱼起名" : page_fish() == 0 ? "给第一条鱼起名" : "给第二条鱼起名";
 }
 /* ITS STORY's words (0.4.2) */
 #define ABOUT_INCHES 2.0f                               /* a fish's size (~1.0 grown) in inches: a fry ~1, an elder ~3 */
@@ -1968,45 +1968,45 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
     const int FLOOR = TANK_BOT - 16 - PAGE_Y;           /* the tank's sand line, in the page's coordinates */
     if (s_page == SETUP_PG_WELCOME) {
         panel(fb, stride);
-        text_c(fb, stride, CX, SETUP_Y + 36, 3, C_TEXT, "WELCOME");
+        text_c(fb, stride, CX, SETUP_Y + 36, 3, C_TEXT, "欢迎来到口袋鱼缸");
         static const char *const ls[] = {
-            "TWO FRY HAVE MOVED IN.",
-            "THEY EAT, PLAY, REST AND",
-            "GROW UP WHILE YOU WATCH.",
-            "EACH ONE THINKS FOR ITSELF.",
-            "FIRST, LET'S MEET THEM.",
+            "两条小幼鱼已经搬进来了",
+            "它们会进食、玩耍、休息",
+            "并在你的注视下慢慢长大",
+            "每条鱼都有独立的想法",
+            "先来认识一下它们吧",
         };
         lines_c(fb, stride, SETUP_Y + 96, 24, C_CAPT, ls, 5);
-        render_button(fb, stride, SETUP_MID_X, SETUP_BTN_Y, SETUP_BTN_W, SETUP_BTN_H, C_INNER, C_EDGE, "NEXT", 2);
+        render_button(fb, stride, SETUP_MID_X, SETUP_BTN_Y, SETUP_BTN_W, SETUP_BTN_H, C_INNER, C_EDGE, "下一步", 2);
         dots(fb, stride, SETUP_Y + SETUP_H - 8);
     } else if (s_page == SETUP_PG_BUBBLES) {
         /* the live tank with a stripe down the column: drag it anywhere */
-        text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, "PLACE THE BUBBLES");
-        nav(fb, stride, true, "NEXT", false);
+        text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, "放置气泡石");
+        nav(fb, stride, true, "下一步", false);
         int bx = (int)t->bubble_x - PAGE_X;
         render_rect_blend(fb, stride, bx - 22, SETUP_TOP_BTN_Y + SETUP_BTN_H + 10, 44, FLOOR - (SETUP_TOP_BTN_Y + SETUP_BTN_H + 10), C_EDGE, 46);
         chevron(fb, stride, bx, FLOOR - 34, true, C_EDGE);
-        text_c(fb, stride, CX, 296, 2, C_CAPT, "DRAG THEM LEFT OR RIGHT");
+        text_c(fb, stride, CX, 296, 2, C_CAPT, "左右拖动调整位置");
         dots(fb, stride, PAGE_H - 14);
     } else if (s_page == SETUP_PG_PLACE) {
         /* the live tank with a stripe over the piece's footprint: drag it
            anywhere on the water; the layer row picks its depth (the tank
            under the page redraws with it, so the fish and grass show the choice) */
-        char title[40]; snprintf(title, sizeof title, "PLACE THE %s", SD_ITEMS[s_item].name);
+        char title[48]; snprintf(title, sizeof title, "放置%s", SD_ITEMS[s_item].name);
         text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, title);
-        render_button(fb, stride, SETUP_TOP_DONE_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_GO, C_GO_E, "DONE", 2);
+        render_button(fb, stride, SETUP_TOP_DONE_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_GO, C_GO_E, "完成", 2);
         /* SELL, top left (2026-09-24): a tap arms it and names the refund, a
            second tap sells the piece back to the shop and closes the page */
-        if (s_sell_armed) { char ok[16]; snprintf(ok, sizeof ok, "+%d OK?", progression_sell_value_of(t, s_item));
+        if (s_sell_armed) { char ok[16]; snprintf(ok, sizeof ok, "+%d 确认?", progression_sell_value_of(t, s_item));
                             render_button(fb, stride, SETUP_TOP_BACK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_GO, C_GO_E, ok, 2); }
-        else render_button(fb, stride, SETUP_TOP_BACK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_INNER, C_DIM, "SELL", 2);
+        else render_button(fb, stride, SETUP_TOP_BACK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_INNER, C_DIM, "出售", 2);
         /* SHELVE beside it (0.3.9): put the piece away for later, kept as it is */
-        render_button(fb, stride, SETUP_TOP_SHELVE_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_INNER, C_EDGE, "SHELVE", 2);
+        render_button(fb, stride, SETUP_TOP_SHELVE_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_INNER, C_EDGE, "收起", 2);
         /* LOCK between SHELVE and DONE (0.3.9): the word says the state - LOCK
            (open, an outlined button) or LOCKED (shut, a filled one) - never the
            color alone (Strato is color blind) */
-        if (tank_decor_locked(t, s_item)) render_button(fb, stride, SETUP_TOP_LOCK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_FILL, C_TEXT, "LOCKED", 2);
-        else render_button(fb, stride, SETUP_TOP_LOCK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_INNER, C_EDGE, "LOCK", 2);
+        if (tank_decor_locked(t, s_item)) render_button(fb, stride, SETUP_TOP_LOCK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_FILL, C_TEXT, "已锁", 2);
+        else render_button(fb, stride, SETUP_TOP_LOCK_X, SETUP_TOP_BTN_Y, SETUP_PL_BTN_W, SETUP_BTN_H, C_INNER, C_EDGE, "锁定", 2);
         /* the ORDER arrows (2026-10-17): a step back / forward in the stack of
            pieces at this depth, lit when there is a piece to pass; the relation
            is named on the hint line ("UNDER THE CORAL"). At the ends of the
@@ -2119,7 +2119,7 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
         int sy = (int)top - 8; if (sy < place_y()) sy = place_y();
         render_rect_blend(fb, stride, (int)x0, sy, (int)(x1 - x0), FLOOR - sy + 4, C_EDGE, 46);
         chevron(fb, stride, (int)((x0 + x1) * 0.5f), FLOOR - 34, true, C_EDGE);
-        text_c(fb, stride, CX, 296, 2, C_CAPT, "DRAG IT LEFT OR RIGHT");
+        text_c(fb, stride, CX, 296, 2, C_CAPT, "左右拖动调整位置");
     } else if (page_is_name() && s_kbd) {
         /* the two rejected designs, drawn as they were: a panel over the tank,
            the name as underlined slots (the next free one blinks; an untouched
@@ -2157,7 +2157,7 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
             if (k == SETUP_KEY_PAGE) strcpy(lab, s_kb_page ? "A-M" : "N-Z");
             render_text(fb, stride, x + (KP_W - render_text_w(lab, 3)) / 2, y + (KP_H - 21) / 2, 3, C_TEXT, lab);
         }
-        nav(fb, stride, !grid, s_rename ? "DONE" : "NEXT", s_rename);
+        nav(fb, stride, !grid, s_rename ? "完成" : "下一步", s_rename);
         if (grid) dots(fb, stride, SETUP_Y + SETUP_H - 8);
     } else if (page_is_name()) {
         /* straight on the tank: the fish being named wears a ring in its own
@@ -2183,8 +2183,8 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
             text_c(fb, stride, (SETUP_ED_NOW_X + SETUP_ED_GROWN_X) / 2, SETUP_NAME_PREVIEW_Y - 10, 3, C_CAPT, ">");
         }
         render_rect_blend(fb, stride, SU_LEFT, SETUP_SLOT_Y - SETUP_ARROW_GAP - 2, SU_FULL_W, SETUP_SLOT_H + 2 * SETUP_ARROW_GAP + 36, C_PANEL, 150);
-        char tb[32]; text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, name_title(tb, sizeof tb));
-        nav(fb, stride, true, s_rename ? "DONE" : "NEXT", s_rename);
+        char tb[48]; text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, name_title(tb, sizeof tb));
+        nav(fb, stride, true, s_rename ? "完成" : "下一步", s_rename);
         int n = name_len(nm);
         if (s_slot > n) s_slot = n;
         for (int i = 0; i < FISH_NAME_MAX; i++) {
@@ -2200,7 +2200,7 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
                 chevron(fb, stride, x + SETUP_SLOT_W / 2, SETUP_SLOT_Y + SETUP_SLOT_H + SETUP_ARROW_GAP + 4, false, C_EDGE);
             }
         }
-        text_c(fb, stride, CX, LAB_BENCH_Y + (LAB_BENCH_H - 14) / 2, 2, C_CAPT, "SWIPE A LETTER UP OR DOWN");   /* (the lab: centred in the bench's top) */
+        text_c(fb, stride, CX, LAB_BENCH_Y + (LAB_BENCH_H - 14) / 2, 2, C_CAPT, "上下滑动选择字母");   /* (the lab: centred in the bench's top) */
         dots(fb, stride, PAGE_H - 14);
     } else if (s_lab && s_page == SETUP_PG_LAB_TUBE) {
         /* THE TUBE: the fry in its tube at the left, what it will grow into and its recipe at the right, one button */
@@ -2235,14 +2235,14 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
         /* BODY and FINS (0.4.3 item 10, setup.h SETUP_ST_*): straight on the tank; the fry ringed at the left (NOW), the
            grown fish large on the stage with its handles, one row of named tiles under it */
         const bool body = page_is_body();
-        char cap[40]; snprintf(cap, sizeof cap, "%s FOR %s", body ? "A BODY" : "FINS", s_lab ? "YOUR FRY" : page_fish() ? "THE SECOND FISH" : "THE FIRST FISH");
+        char cap[48]; snprintf(cap, sizeof cap, "%s - %s", body ? "体型" : "鱼鳍", s_lab ? "你的幼鱼" : page_fish() ? "第二条鱼" : "第一条鱼");
         text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, cap);
-        nav(fb, stride, true, "NEXT", false);
-        render_button(fb, stride, SETUP_ROLL_X, SETUP_TOP_BTN_Y, SETUP_TOP_BTN_W, SETUP_BTN_H, C_KEY, C_DIM, s_st_can_undo ? "UNDO" : "ROLL", 2);
+        nav(fb, stride, true, "下一步", false);
+        render_button(fb, stride, SETUP_ROLL_X, SETUP_TOP_BTN_Y, SETUP_TOP_BTN_W, SETUP_BTN_H, C_KEY, C_DIM, s_st_can_undo ? "撤销" : "随机", 2);
         /* the band under the hint and the tiles only: the fry at the left swims in clear water, as on the other pages */
         if (!setup_lab_black()) render_rect_blend(fb, stride, -PAGE_X, SETUP_ST_HINT_Y - 6, TANK_W, SETUP_ST_TILE_Y + SETUP_ST_TILE_H + 8 - (SETUP_ST_HINT_Y - 6), C_PANEL, 150);
         if (!setup_lab_black()) st_moving(t, fb, stride, clock);          /* (the lab's black page: its boxes draw these - setup_lab_bands_draw) */
-        text_c(fb, stride, CX, SETUP_ST_HINT_Y, 2, C_CAPT, body ? "DRAG TO STRETCH. OR PICK ONE:" : "DRAG A FIN. OR PICK A SET:");
+        text_c(fb, stride, CX, SETUP_ST_HINT_Y, 2, C_CAPT, body ? "拖动拉伸体型,或点选预设:" : "拖动调整鱼鳍,或点选预设:");
         if (!setup_lab_black()) st_tiles(t, fb, stride, clock);         /* (the lab's held page: a moving box of their own) */
         dots(fb, stride, PAGE_H - 14);
     } else if (page_is_look()) {
@@ -2250,16 +2250,16 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
            (NOW), the grown fish on a dark plate (GROWN UP), the rows under a
            panel band */
         const fish_t *f = &t->fish[page_fish()];
-        char cap[40]; snprintf(cap, sizeof cap, "COLORS FOR %s", s_lab ? "YOUR FRY" : page_fish() ? "THE SECOND FISH" : "THE FIRST FISH");   /* not named yet (0.4) */
+        char cap[48]; snprintf(cap, sizeof cap, "配色 - %s", s_lab ? "你的幼鱼" : page_fish() ? "第二条鱼" : "第一条鱼");   /* not named yet (0.4) */
         text_c(fb, stride, CX, SETUP_Y + 7, 2, C_CAPT, cap);
-        nav(fb, stride, true, "NEXT", false);
-        render_button(fb, stride, SETUP_ROLL_X, SETUP_TOP_BTN_Y, SETUP_TOP_BTN_W, SETUP_BTN_H, C_KEY, C_DIM, "ROLL", 2);
+        nav(fb, stride, true, "下一步", false);
+        render_button(fb, stride, SETUP_ROLL_X, SETUP_TOP_BTN_Y, SETUP_TOP_BTN_W, SETUP_BTN_H, C_KEY, C_DIM, "随机", 2);
         const edit_row_t *r; int n = edit_rows(&r);
         int band = SETUP_ED_CAPTION_Y - 6;                       /* from the captions down: fish swim behind them */
         render_rect_blend(fb, stride, SU_LEFT, band, SU_FULL_W, r[n - 1].y + r[n - 1].h + 10 - band, C_PANEL, 110);
         if (!setup_lab_black()) col_moving(t, fb, stride, clock);
-        text_c(fb, stride, SETUP_ED_NOW_X, SETUP_ED_CAPTION_Y, 2, C_CAPT, "NOW");
-        text_c(fb, stride, SETUP_ED_GROWN_X, SETUP_ED_CAPTION_Y, 2, C_CAPT, "GROWN UP");
+        text_c(fb, stride, SETUP_ED_NOW_X, SETUP_ED_CAPTION_Y, 2, C_CAPT, "现在");
+        text_c(fb, stride, SETUP_ED_GROWN_X, SETUP_ED_CAPTION_Y, 2, C_CAPT, "长大后");
         for (int k = 0; k < n; k++) {
             int cur = tank_gene(f, r[k].gene);
             char lab[32];
@@ -2443,18 +2443,18 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
         dots(fb, stride, SETUP_Y + SETUP_H - 8);
     } else {                                                        /* SETUP_PG_CARE */
         panel(fb, stride);
-        text_c(fb, stride, CX, SETUP_Y + 22, 3, C_TEXT, "CARING FOR THEM");
+        text_c(fb, stride, CX, SETUP_Y + 22, 3, C_TEXT, "照料指南");
         static const char *const ls[] = {
-            "TAP THE SURFACE TO FEED",
-            "HOLD A FINGER AND THEY VISIT",
-            "TAP A FISH TO CHECK ON IT",
-            "ITS CARD HOLDS THE TOOLS",
-            "SPONGE WIPES, SCISSORS TRIM",
-            "TWO TAPS FLIP THE LIGHT",
-            "THEY CHOOSE. YOU CARE.",
+            "点击水面即可投喂小鱼",
+            "长按屏幕小鱼会游过来",
+            "点击小鱼可查看状态卡片",
+            "卡片里有清洁与设置工具",
+            "海绵擦青苔,剪刀修水草",
+            "双击屏幕开关缸灯",
+            "它们自由生活,由你照料",
         };
         lines_c(fb, stride, SETUP_Y + 66, 24, C_CAPT, ls, 7);
-        nav(fb, stride, false, "BEGIN", true);
+        nav(fb, stride, false, "开始", true);
         dots(fb, stride, SETUP_Y + SETUP_H - 8);
     }
 }

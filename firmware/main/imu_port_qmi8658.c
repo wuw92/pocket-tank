@@ -62,6 +62,19 @@ static int16_t s_prev[3]; static bool s_have_prev;
 static int64_t s_moved_us; static int s_motion; static int16_t s_last[3];
 static int64_t s_handled_us; static bool s_prev_moved;   /* two polls in a row over the threshold */
 static int64_t s_carried_us; static int s_carry_run;      /* CARRY_POLLS in a row over CARRY_THRESH */
+/* Prism-mode light tap detection (~30 Hz poll, high-pass impulse against EMA baseline) */
+#define TAP_POLL_US        33000
+#define TAP_IMPULSE_THRESH 2800   /* ~0.17 g sum of |a - base| across healthy axes */
+#define TAP_QUIET_THRESH   900    /* must be relatively still before a tap */
+#define TAP_QUIET_POLLS    3      /* ~100 ms quiet before accepting a spike */
+#define TAP_COOLDOWN_US    1500000
+static bool s_tap_watch;
+static bool s_tap_fired;
+static bool s_tap_have_base;
+static int  s_tap_base[3];
+static int  s_tap_quiet;
+static int64_t s_tap_next_us;
+static int64_t s_tap_cool_us;
 
 static bool wr8(uint8_t reg, uint8_t val) {
     uint8_t buf[2] = { reg, val };
@@ -127,13 +140,44 @@ bool imu_port_init(i2c_master_bus_handle_t bus) {
 }
 
 void imu_port_poll(int64_t now_us) {
-    if (!s_dev || now_us < s_next_us) return;
-    s_next_us = now_us + POLL_INTERVAL_US;
+    if (!s_dev) return;
+    const bool due_orient = now_us >= s_next_us;
+    const bool due_tap = s_tap_watch && now_us >= s_tap_next_us;
+    if (!due_orient && !due_tap) return;
+    if (due_orient) s_next_us = now_us + POLL_INTERVAL_US;
+    if (due_tap) s_tap_next_us = now_us + TAP_POLL_US;
     uint8_t raw[6];
     if (!rdn(REG_AX_L, raw, 6)) return;
     int16_t a[3] = { (int16_t)(raw[0] | raw[1] << 8),
                      (int16_t)(raw[2] | raw[3] << 8),
                      (int16_t)(raw[4] | raw[5] << 8) };
+    if (due_tap) {
+        if (!s_tap_have_base) {
+            for (int i = 0; i < 3; i++) s_tap_base[i] = a[i];
+            s_tap_have_base = true;
+            s_tap_quiet = 0;
+        } else {
+            int d = 0;
+            for (int i = 0; i < 3; i++) {
+                if (a[i] <= -32000 || a[i] >= 32000) continue;
+                int diff = a[i] - s_tap_base[i];
+                d += diff < 0 ? -diff : diff;
+                s_tap_base[i] = (s_tap_base[i] * 7 + a[i]) / 8;
+            }
+            if (d < TAP_QUIET_THRESH) {
+                if (s_tap_quiet < TAP_QUIET_POLLS) s_tap_quiet++;
+            } else {
+                if (d >= TAP_IMPULSE_THRESH && s_tap_quiet >= TAP_QUIET_POLLS
+                    && now_us >= s_tap_cool_us && !imu_port_carried()) {
+                    s_tap_fired = true;
+                    s_tap_cool_us = now_us + TAP_COOLDOWN_US;
+                    ESP_LOGI(TAG, "prism tap detected (impulse=%d)", d);
+                }
+                s_tap_quiet = 0;
+            }
+        }
+    }
+    if (!due_orient) return;
     static int logged;
     if (logged < 3) { logged++; ESP_LOGI(TAG, "g=[%d %d %d] quarter=%d", a[0], a[1], a[2], s_q); }
     /* handling: movement since the last poll, railed channels ignored */
@@ -218,6 +262,19 @@ bool imu_port_handled(void) { return s_handled_us && esp_timer_get_time() - s_ha
 bool imu_port_carried(void) { return s_carried_us && esp_timer_get_time() - s_carried_us < IMU_MOTION_HOLD_US; }
 bool imu_port_moving(void) { return s_moved_us && esp_timer_get_time() - s_moved_us < IMU_MOTION_HOLD_US; }
 int  imu_port_motion(void) { return s_motion; }
+void imu_port_set_tap_watch(bool on) {
+    s_tap_watch = on;
+    s_tap_fired = false;
+    s_tap_have_base = false;
+    s_tap_quiet = 0;
+    s_tap_cool_us = esp_timer_get_time() + TAP_COOLDOWN_US;
+    s_tap_next_us = 0;
+}
+bool imu_port_take_tap(void) {
+    bool f = s_tap_fired;
+    s_tap_fired = false;
+    return f;
+}
 
 /* drowse bracket (see imu_port.h). Sleep: sensors off, chip quiesced while
  * the neighbouring rails cycle. Wake: never trust what the chip did in the

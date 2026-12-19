@@ -145,6 +145,7 @@ static bool s_border_clear;                     /* a frame smaller than its pane
 static bool s_expander;                         /* the 1.8's TCA9554 answered */
 static uint8_t s_es7210;                        /* the address the ES7210 answered at, 0 = none (0.4.2: 0x40..0x43, board_probe.h) */
 static bool s_inverted;                         /* 180-degree flip, done in the transpose */
+static volatile bool s_prism;                   /* horizontal mirror for NPBS prism viewing */
 /* the round panel's view: where the tank's picture sits on the 466 px square */
 #define FIT_W 360                               /* 448 x 368 at 4/5: 90 x 74 groups of 5 px -> 4 */
 #define FIT_H 296
@@ -154,6 +155,8 @@ static bool s_round_clear;                      /* the glass around the window i
 static uint8_t s_fw[4][4][4];                   /* FIT: [row in group][px in group] -> weights /32 of a[k] a[k+1] b[k] b[k+1] */
 
 void display_port_set_inverted(bool inverted) { s_inverted = inverted; }
+void display_port_set_prism(bool on) { s_prism = on; }
+bool display_port_prism(void) { return s_prism; }
 /* ---- on a side (0.3.9.3): the square and the pendant stood on any edge ----
  * A quarter turn is the panel's own MADCTL - the row/column exchange - so it
  * costs the flush nothing; turned over stays the flush's 180 above, and the
@@ -879,12 +882,24 @@ static void native_flush_dma(const uint16_t *fb) {               /* the rows out
         uint16_t *stripe = s_stripe[cur];
         if (!fl_copy(stripe, fb + s0 * TANK_W, (size_t)n * TANK_W * 2)) { native_flush(fb); return; }   /* (the CPU way, whole) */
         int y0 = s0;
-        if (!s_inverted) { if (!PT_FB_SWAP) fl_swap((uint32_t *)stripe, n * TANK_W / 2); }
-        else {                                                   /* the 180-degree flip: the block's pixels in reverse order IS the block
-                                                                  * turned (rows and pixels at once), swapped on the way; it lands where the
-                                                                  * turned frame has it */
+        const bool flip_y = s_inverted;
+        const bool flip_x = s_inverted ^ s_prism;
+        if (!flip_y && !flip_x) { if (!PT_FB_SWAP) fl_swap((uint32_t *)stripe, n * TANK_W / 2); }
+        else if (flip_y && flip_x) {                             /* 180-degree flip: reverse rows and pixels together */
             uint16_t *a = stripe, *b = stripe + n * TANK_W - 1;
             for (; a < b; a++, b--) { uint16_t va = *a, vb = *b; *a = PT_FB_SWAP ? vb : (uint16_t)((vb << 8) | (vb >> 8)); *b = PT_FB_SWAP ? va : (uint16_t)((va << 8) | (va >> 8)); }
+            y0 = TANK_H - s0 - n;
+        } else if (!flip_y && flip_x) {                          /* horizontal mirror only */
+            for (int r = 0; r < n; r++) {
+                uint16_t *a = stripe + r * TANK_W, *b = a + TANK_W - 1;
+                for (; a < b; a++, b--) { uint16_t va = *a, vb = *b; *a = PT_FB_SWAP ? vb : (uint16_t)((vb << 8) | (vb >> 8)); *b = PT_FB_SWAP ? va : (uint16_t)((va << 8) | (va >> 8)); }
+            }
+        } else {                                                 /* vertical flip only (180-deg + horizontal mirror) */
+            for (int r = 0; r < n / 2; r++) {
+                uint16_t *a = stripe + r * TANK_W, *b = stripe + (n - 1 - r) * TANK_W;
+                for (int x = 0; x < TANK_W; x++) { uint16_t va = a[x], vb = b[x]; a[x] = PT_FB_SWAP ? vb : (uint16_t)((vb << 8) | (vb >> 8)); b[x] = PT_FB_SWAP ? va : (uint16_t)((va << 8) | (va >> 8)); }
+            }
+            if ((n & 1) && !PT_FB_SWAP) fl_swap((uint32_t *)(stripe + (n / 2) * TANK_W), TANK_W / 2);
             y0 = TANK_H - s0 - n;
         }
         round_send(0, y0, TANK_W, n, stripe);
@@ -896,6 +911,8 @@ static void native_flush(const uint16_t *fb) {
     const int rows = (STRIPE_BYTES / (TANK_W * 2)) & ~1;
     uint32_t autoload = 0;
     if (FL_PRELOAD) { autoload = Cache_Start_DCache_Preload((uint32_t)fb, (uint32_t)(rows * TANK_W * 2), 0); while (!Cache_DCache_Preload_Done()) { } }
+    const bool flip_y = s_inverted;
+    const bool flip_x = s_inverted ^ s_prism;
     for (int y0 = 0; y0 < TANK_H; y0 += rows) {
         const int n = TANK_H - y0 < rows ? TANK_H - y0 : rows;
         if (FL_PRELOAD && y0 + rows < TANK_H) {        /* the next stripe's rows into the cache while this one is swapped */
@@ -906,11 +923,12 @@ static void native_flush(const uint16_t *fb) {
         uint16_t *stripe = s_stripe[cur];
         for (int r = 0; r < n; r++) {
             uint32_t *o = (uint32_t *)(stripe + r * TANK_W);        /* two px a store (TANK_W is even, the stripe 4-aligned) */
-            if (!s_inverted) {                                      /* ... and two px a load (2026-10-03, as the bowl's fill) */
-                const u32a_t *s = (const u32a_t *)(fb + (y0 + r) * TANK_W);
+            const int sy = flip_y ? (TANK_H - 1 - y0 - r) : (y0 + r);
+            if (!flip_x) {                                          /* ... and two px a load (2026-10-03, as the bowl's fill) */
+                const u32a_t *s = (const u32a_t *)(fb + sy * TANK_W);
                 for (int x = 0; x < TANK_W / 2; x++) { uint32_t v = s[x]; o[x] = PT_FB_SWAP ? v : ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu); }
             } else {
-                const u32a_t *s = (const u32a_t *)(fb + (TANK_H - 1 - y0 - r) * TANK_W + TANK_W - 2);
+                const u32a_t *s = (const u32a_t *)(fb + sy * TANK_W + TANK_W - 2);
                 for (int x = 0; x < TANK_W / 2; x++) { uint32_t v = s[-x]; v = (v >> 16) | (v << 16); o[x] = PT_FB_SWAP ? v : ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu); }
             }
         }
