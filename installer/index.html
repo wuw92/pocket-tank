@@ -174,7 +174,7 @@
     <p>准备刷入其他固件前，可直接在这里把当前鱼缸存档导出成单个 <code>.ptsave</code> 文件；以后刷回 Pocket Tank 后一键恢复，无需命令行或安装 Python。</p>
     <label class="save-opt">
       <input type="checkbox" id="save-include-shelf">
-      <span>同时备份「我的鱼缸」多缸书架（<code>storage</code> 分区 2.88 MB，约需 25–40 秒；仅单缸可不勾选，约 2 秒）</span>
+      <span>同时备份「我的鱼缸」多缸书架（<code>storage</code> 分区 2.88 MB，约 5–10 秒；仅单缸可不勾选，约 1 秒）</span>
     </label>
     <div class="save-actions">
       <button type="button" class="btn-save" id="btn-export-save">导出存档</button>
@@ -389,7 +389,7 @@
       const port = await navigator.serial.requestPort();
       transport = new Transport(port, false, true);
       const terminal = { clean() {}, writeLine() {}, write() {} };
-      loader = new ESPLoader({ transport, baudrate: 460800, romBaudrate: 115200, terminal });
+      loader = new ESPLoader({ transport, baudrate: 921600, romBaudrate: 115200, terminal });
       setStatus('正在连接 ESP32-S3 并加载读写 Stub...');
       const chip = await loader.main('default_reset');
       if (!String(chip).toUpperCase().includes('ESP32-S3')) {
@@ -400,6 +400,102 @@
       try { await loader.hardReset(); } catch (_) {}
     } finally {
       if (transport) { try { await transport.disconnect(); } catch (_) {} }
+    }
+  }
+
+  /* Pipelined O(N) flash reader: avoids esptool-js@0.4.5's 1KB stop-and-wait,
+     O(N^2) buffer reallocations, and per-chunk getReader()/releaseLock() thrash. */
+  async function fastReadFlash(loader, addr, size, onProgress) {
+    const tr = loader.transport;
+    const params = new Uint8Array(16);
+    const dv = new DataView(params.buffer);
+    dv.setUint32(0, addr, true);
+    dv.setUint32(4, size, true);
+    dv.setUint32(8, 4096, true);   // block_size
+    dv.setUint32(12, 65536, true); // max_in_flight (16 blocks pipelined)
+    const ret = await loader.checkCommand('read flash', loader.ESP_READ_FLASH, params);
+    if (ret != 0) throw new Error('ESP_READ_FLASH 失败: ' + ret);
+
+    const out = new Uint8Array(size);
+    let got = 0, lastAck = 0, lastUi = 0;
+    let inFrame = false, esc = false, pktLen = 0, dataDone = false, md5Done = false;
+
+    const reader = tr.device.readable.getReader();
+    const writer = tr.device.writable.getWriter();
+    const ackBuf = new Uint8Array(4);
+    const ackDv = new DataView(ackBuf.buffer);
+    let timer = null;
+
+    const feed = chunk => {
+      for (let i = 0; i < chunk.length; i++) {
+        let b = chunk[i];
+        if (!inFrame) {
+          if (b === 0xC0) { inFrame = true; esc = false; pktLen = 0; }
+          continue;
+        }
+        if (b === 0xC0) {
+          if (pktLen === 0) continue; // consecutive frame delimiters
+          inFrame = false; esc = false;
+          if (!dataDone) {
+            if (got >= size) dataDone = true;
+          } else {
+            md5Done = true;
+            tr.leftOver = i + 1 < chunk.length ? chunk.slice(i + 1) : new Uint8Array(0);
+            return;
+          }
+          continue;
+        }
+        if (esc) {
+          b = b === 0xDC ? 0xC0 : (b === 0xDD ? 0xDB : b);
+          esc = false;
+        } else if (b === 0xDB) {
+          esc = true;
+          continue;
+        }
+        pktLen++;
+        if (!dataDone && got < size) out[got++] = b;
+      }
+    };
+
+    try {
+      const seed = tr.leftOver;
+      tr.leftOver = new Uint8Array(0);
+      if (seed && seed.length) feed(seed);
+
+      while (!dataDone || !md5Done) {
+        if (got - lastAck >= 4096 || (dataDone && got > lastAck)) {
+          lastAck = got;
+          ackDv.setUint32(0, lastAck, true);
+          await writer.write(tr.slipWriter(ackBuf));
+          const now = performance.now();
+          if (onProgress && (now - lastUi > 80 || dataDone)) {
+            lastUi = now;
+            onProgress(got, size);
+          }
+        }
+        if (dataDone && md5Done) break;
+        const waitMs = dataDone ? 3000 : 15000;
+        clearTimeout(timer);
+        timer = setTimeout(() => { reader.cancel().catch(() => {}); }, waitMs);
+        const { value, done } = await reader.read();
+        clearTimeout(timer);
+        timer = null;
+        if (done) {
+          if (got >= size) break;
+          throw new Error('读取 Flash 超时，请重试');
+        }
+        if (value && value.length) feed(value);
+      }
+      if (got > lastAck) {
+        ackDv.setUint32(0, got, true);
+        await writer.write(tr.slipWriter(ackBuf));
+      }
+      if (onProgress) onProgress(got, size);
+      return out;
+    } finally {
+      if (timer) clearTimeout(timer);
+      try { reader.releaseLock(); } catch (_) {}
+      try { writer.releaseLock(); } catch (_) {}
     }
   }
 
@@ -449,12 +545,12 @@
       let nvs = null, storage = null;
       await withBoard(async loader => {
         setStatus('正在读取当前鱼缸存档（nvs 24 KB）...');
-        nvs = await loader.readFlash(NVS_OFF, NVS_LEN, (_pkt, got) => {
+        nvs = await fastReadFlash(loader, NVS_OFF, NVS_LEN, got => {
           setProg(got / totalBytes);
           setStatus(`正在读取存档 ${Math.round((got / totalBytes) * 100)}%（nvs）...`);
         });
         if (includeShelf) {
-          storage = await loader.readFlash(STORAGE_OFF, STORAGE_LEN, (_pkt, got) => {
+          storage = await fastReadFlash(loader, STORAGE_OFF, STORAGE_LEN, got => {
             const done = NVS_LEN + got;
             setProg(done / totalBytes);
             setStatus(`正在读取多缸书架 ${Math.round((done / totalBytes) * 100)}%（${(got / 1048576).toFixed(2)} / 2.88 MB）...`);
