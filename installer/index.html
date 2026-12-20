@@ -174,7 +174,7 @@
     <p>准备刷入其他固件前，可直接在这里把当前鱼缸存档导出成单个 <code>.ptsave</code> 文件；以后刷回 Pocket Tank 后一键恢复，无需命令行或安装 Python。</p>
     <label class="save-opt">
       <input type="checkbox" id="save-include-shelf">
-      <span>同时备份「我的鱼缸」多缸书架（<code>storage</code> 分区 2.88 MB，约 5–10 秒；仅单缸可不勾选，约 1 秒）</span>
+      <span>同时备份「我的鱼缸」多缸书架（芯片端 MD5 智能跳过空白槽位，通常仅需 2–5 秒；仅单缸可不勾选）</span>
     </label>
     <div class="save-actions">
       <button type="button" class="btn-save" id="btn-export-save">导出存档</button>
@@ -352,6 +352,13 @@
 
   const NVS_OFF = 0x9000, NVS_LEN = 0x6000;
   const STORAGE_OFF = 0xD20000, STORAGE_LEN = 0x2E0000;
+  const RESCUE_LEN = 0x10000;           // first 64 KB of storage (NVS rescue copy)
+  const SLOT_LEN = 24 * 1024;           // SHELF_SLOT_SIZE (common/shelf.h)
+  const SLOTS_PER_GROUP = 10;           // 12 groups * 10 slots = 120 slots = 0x2D0000
+  const GROUP_LEN = SLOT_LEN * SLOTS_PER_GROUP;
+  const MD5_FF_64K  = 'ecb99e6ffea7be1e5419350f725da86b';
+  const MD5_FF_240K = '77428ab168d9088d376eb646906a1e9b';
+  const MD5_FF_24K  = '5c65ae66b72ed07bba39174eb31762ed';
   const MAGIC = [0x50, 0x54, 0x53, 0x41, 0x56, 0x45, 0x31, 0x00]; // "PTSAVE1\0"
 
   const btnExport = document.getElementById('btn-export-save');
@@ -389,7 +396,13 @@
       const port = await navigator.serial.requestPort();
       transport = new Transport(port, false, true);
       const terminal = { clean() {}, writeLine() {}, write() {} };
-      loader = new ESPLoader({ transport, baudrate: 921600, romBaudrate: 115200, terminal });
+      loader = new ESPLoader({
+        transport,
+        baudrate: 921600,
+        romBaudrate: 115200,
+        serialOptions: { bufferSize: 65536 },
+        terminal,
+      });
       setStatus('正在连接 ESP32-S3 并加载读写 Stub...');
       const chip = await loader.main('default_reset');
       if (!String(chip).toUpperCase().includes('ESP32-S3')) {
@@ -499,6 +512,51 @@
     }
   }
 
+  /* Sparse storage reader: uses on-chip ESP_SPI_FLASH_MD5 (~10 MB/s, zero USB
+     transfer) to skip all-0xFF blank 24KB shelf slots and 64KB rescue region. */
+  async function sparseReadStorage(loader, onProgress) {
+    const out = new Uint8Array(STORAGE_LEN).fill(0xFF);
+    const totalGroups = (STORAGE_LEN - RESCUE_LEN) / GROUP_LEN; // 12
+    const totalSteps = 1 + totalGroups; // 13
+    let usedSlots = 0, hasRescue = false;
+
+    if (onProgress) onProgress(0, totalSteps, '正在扫描多缸书架（跳过空白槽位）...');
+    const rescueMd5 = await loader.flashMd5sum(STORAGE_OFF, RESCUE_LEN);
+    if (rescueMd5 !== MD5_FF_64K) {
+      hasRescue = true;
+      const buf = await fastReadFlash(loader, STORAGE_OFF, RESCUE_LEN, (got, sz) => {
+        if (onProgress) onProgress(got / sz, totalSteps, `正在读取备份区（${Math.round((got / sz) * 100)}%）...`);
+      });
+      out.set(buf, 0);
+    }
+
+    for (let g = 0; g < totalGroups; g++) {
+      const gOff = RESCUE_LEN + g * GROUP_LEN;
+      if (onProgress) {
+        const pct = Math.round(((1 + g) / totalSteps) * 100);
+        onProgress(1 + g, totalSteps, `正在扫描多缸书架 ${pct}%（已读取 ${usedSlots} 个有数据槽位）...`);
+      }
+      const gMd5 = await loader.flashMd5sum(STORAGE_OFF + gOff, GROUP_LEN);
+      if (gMd5 === MD5_FF_240K) continue;
+
+      for (let s = 0; s < SLOTS_PER_GROUP; s++) {
+        const sOff = gOff + s * SLOT_LEN;
+        const sMd5 = await loader.flashMd5sum(STORAGE_OFF + sOff, SLOT_LEN);
+        if (sMd5 === MD5_FF_24K) continue;
+        const slot = await fastReadFlash(loader, STORAGE_OFF + sOff, SLOT_LEN);
+        out.set(slot, sOff);
+        usedSlots++;
+        if (onProgress) {
+          const step = 1 + g + (s + 1) / SLOTS_PER_GROUP;
+          const pct = Math.round((step / totalSteps) * 100);
+          onProgress(step, totalSteps, `正在读取多缸书架 ${pct}%（已读取 ${usedSlots} 个有数据槽位）...`);
+        }
+      }
+    }
+    if (onProgress) onProgress(totalSteps, totalSteps, `多缸书架读取完成（共 ${usedSlots} 个有数据槽位）`);
+    return { data: out, usedSlots, totalSlots: totalGroups * SLOTS_PER_GROUP, hasRescue };
+  }
+
   function packSave(nvs, storage) {
     const sLen = storage ? storage.length : 0;
     const out = new Uint8Array(32 + nvs.length + sLen);
@@ -540,21 +598,21 @@
     setBusy(true);
     setProg(0);
     const includeShelf = chkShelf.checked;
-    const totalBytes = NVS_LEN + (includeShelf ? STORAGE_LEN : 0);
     try {
-      let nvs = null, storage = null;
+      let nvs = null, storage = null, shelfInfo = null;
       await withBoard(async loader => {
         setStatus('正在读取当前鱼缸存档（nvs 24 KB）...');
+        const nvsWeight = includeShelf ? 0.1 : 1.0;
         nvs = await fastReadFlash(loader, NVS_OFF, NVS_LEN, got => {
-          setProg(got / totalBytes);
-          setStatus(`正在读取存档 ${Math.round((got / totalBytes) * 100)}%（nvs）...`);
+          setProg((got / NVS_LEN) * nvsWeight);
+          setStatus(`正在读取当前鱼缸存档 ${Math.round((got / NVS_LEN) * 100)}%（nvs）...`);
         });
         if (includeShelf) {
-          storage = await fastReadFlash(loader, STORAGE_OFF, STORAGE_LEN, got => {
-            const done = NVS_LEN + got;
-            setProg(done / totalBytes);
-            setStatus(`正在读取多缸书架 ${Math.round((done / totalBytes) * 100)}%（${(got / 1048576).toFixed(2)} / 2.88 MB）...`);
+          shelfInfo = await sparseReadStorage(loader, (step, total, msg) => {
+            setProg(nvsWeight + (step / total) * (1 - nvsWeight));
+            setStatus(msg);
           });
+          storage = shelfInfo.data;
         }
       });
       const blob = new Blob([packSave(nvs, storage)], { type: 'application/octet-stream' });
@@ -567,7 +625,10 @@
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 3000);
       setProg(1);
-      setStatus(`导出成功：${name}（${storage ? '含多缸书架 2.90 MB' : '单缸存档 24 KB'}），开发板已重启。`, 'ok');
+      const detail = shelfInfo
+        ? `含多缸书架：${shelfInfo.usedSlots}/${shelfInfo.totalSlots} 个槽位有数据`
+        : '单缸存档 24 KB';
+      setStatus(`导出成功：${name}（${detail}），开发板已重启。`, 'ok');
     } catch (e) {
       if (e && e.name === 'NotFoundError') setStatus('已取消选择串口。');
       else setStatus('导出失败：' + (e && e.message ? e.message : String(e)), 'err');
