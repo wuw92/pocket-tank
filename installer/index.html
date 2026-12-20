@@ -95,6 +95,19 @@
   .boards button[aria-checked="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
   .boards button[aria-checked="true"]::before { content: "\2713  "; }
   .fine { color: var(--muted); font-size: 15px; }
+  .save-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0 12px; }
+  .btn-save { font: 500 14px/17px var(--sans); letter-spacing: .01em; color: #fff; background: var(--dark);
+              border: 0; border-radius: 10px; padding: 14px 22px; cursor: pointer; transition: filter .15s; }
+  .btn-save:hover:not(:disabled) { filter: brightness(.85); }
+  .btn-save.secondary { background: var(--pill); color: var(--ink); border: 1.5px solid rgba(10,10,10,.15); }
+  .btn-save:disabled { opacity: .45; cursor: not-allowed; }
+  .save-opt { display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--text); margin: 6px 0 4px; cursor: pointer; }
+  .save-opt input { width: 16px; height: 16px; accent-color: var(--ink); cursor: pointer; }
+  .save-prog { height: 8px; background: var(--rule); border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
+  .save-prog > div { height: 100%; width: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left center; transition: transform .12s linear; }
+  .save-status { font: 500 13px/1.45 var(--mono); color: var(--muted); min-height: 1.4em; word-break: break-all; }
+  .save-status.err { color: #c00; }
+  .save-status.ok { color: #0a6e31; }
   details { border-top: 1.5px solid var(--rule); padding: 12px 0; }
   details:last-of-type { padding-bottom: 0; }
   summary { cursor: pointer; color: var(--ink); font-weight: 500; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
@@ -154,6 +167,23 @@
     </div>
     <p><b>Updating?</b> Use the same button. It never erases your tank: your fish, their names, badges, sand dollars and decorations all stay.</p>
     <p class="fine">The pop-up says <em>Install</em> even when you're updating. That's normal. If the screen is dark, the tank is asleep: press <kbd>PWR</kbd> firmly to wake it first, or it won't show up in the list.</p>
+  </section>
+
+  <section class="card" id="save-tools">
+    <h2>存档备份与恢复</h2>
+    <p>准备刷入其他固件前，可直接在这里把当前鱼缸存档导出成单个 <code>.ptsave</code> 文件；以后刷回 Pocket Tank 后一键恢复，无需命令行或安装 Python。</p>
+    <label class="save-opt">
+      <input type="checkbox" id="save-include-shelf">
+      <span>同时备份「我的鱼缸」多缸书架（<code>storage</code> 分区 2.88 MB，约需 25–40 秒；仅单缸可不勾选，约 2 秒）</span>
+    </label>
+    <div class="save-actions">
+      <button type="button" class="btn-save" id="btn-export-save">导出存档</button>
+      <button type="button" class="btn-save secondary" id="btn-restore-save">恢复存档</button>
+      <input type="file" id="save-file-input" accept=".ptsave,.bin" hidden>
+    </div>
+    <div class="save-prog" id="save-prog" hidden><div id="save-prog-bar"></div></div>
+    <div class="save-status" id="save-status"></div>
+    <p class="fine">支持 Chrome / Edge 桌面版（Web Serial）。操作前如黑屏请先按 <kbd>PWR</kbd> 唤醒设备，恢复存档支持本页导出的 <code>.ptsave</code> 或 24 KB 原始 <code>nvs.bin</code>。</p>
   </section>
 
   <section class="card">
@@ -316,6 +346,189 @@
     }
     stamp();
   }
+</script>
+<script type="module">
+  import { ESPLoader, Transport } from './vendor/esptool-js/bundle.js';
+
+  const NVS_OFF = 0x9000, NVS_LEN = 0x6000;
+  const STORAGE_OFF = 0xD20000, STORAGE_LEN = 0x2E0000;
+  const MAGIC = [0x50, 0x54, 0x53, 0x41, 0x56, 0x45, 0x31, 0x00]; // "PTSAVE1\0"
+
+  const btnExport = document.getElementById('btn-export-save');
+  const btnRestore = document.getElementById('btn-restore-save');
+  const fileInput = document.getElementById('save-file-input');
+  const chkShelf = document.getElementById('save-include-shelf');
+  const progWrap = document.getElementById('save-prog');
+  const progBar = document.getElementById('save-prog-bar');
+  const statusEl = document.getElementById('save-status');
+
+  const setBusy = b => { btnExport.disabled = b; btnRestore.disabled = b; chkShelf.disabled = b; };
+  const setStatus = (msg, cls = '') => { statusEl.textContent = msg; statusEl.className = 'save-status' + (cls ? ' ' + cls : ''); };
+  const setProg = ratio => {
+    progWrap.hidden = false;
+    progBar.style.transform = `scaleX(${Math.max(0, Math.min(1, ratio))})`;
+  };
+
+  if (!('serial' in navigator)) {
+    setBusy(true);
+    setStatus('当前浏览器不支持 Web Serial，请使用桌面版 Chrome 或 Edge。', 'err');
+  }
+
+  function u8ToBstr(u8) {
+    const chunks = [];
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      chunks.push(String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + 0x8000, u8.length))));
+    }
+    return chunks.join('');
+  }
+
+  async function withBoard(fn) {
+    let transport = null, loader = null;
+    try {
+      setStatus('请在弹窗中选择开发板串口（USB JTAG/serial debug unit）...');
+      const port = await navigator.serial.requestPort();
+      transport = new Transport(port, false, true);
+      const terminal = { clean() {}, writeLine() {}, write() {} };
+      loader = new ESPLoader({ transport, baudrate: 460800, romBaudrate: 115200, terminal });
+      setStatus('正在连接 ESP32-S3 并加载读写 Stub...');
+      const chip = await loader.main('default_reset');
+      if (!String(chip).toUpperCase().includes('ESP32-S3')) {
+        throw new Error(`检测到芯片为 ${chip}，本工具仅支持 ESP32-S3（2.16" Square）`);
+      }
+      await fn(loader);
+      setStatus('正在重启开发板...');
+      try { await loader.hardReset(); } catch (_) {}
+    } finally {
+      if (transport) { try { await transport.disconnect(); } catch (_) {} }
+    }
+  }
+
+  function packSave(nvs, storage) {
+    const sLen = storage ? storage.length : 0;
+    const out = new Uint8Array(32 + nvs.length + sLen);
+    out.set(MAGIC, 0);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(8, NVS_OFF, true);
+    dv.setUint32(12, nvs.length, true);
+    dv.setUint32(16, STORAGE_OFF, true);
+    dv.setUint32(20, sLen, true);
+    out.set(nvs, 32);
+    if (storage && sLen) out.set(storage, 32 + nvs.length);
+    return out;
+  }
+
+  function parseSave(buf) {
+    const u8 = new Uint8Array(buf);
+    if (u8.length === NVS_LEN) {
+      return { nvs: u8, storage: null };
+    }
+    if (u8.length < 32 || !MAGIC.every((b, i) => u8[i] === b)) {
+      throw new Error('文件格式无效：请选择本页导出的 .ptsave 文件或 24 KB 原始 nvs.bin');
+    }
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const nvsOff = dv.getUint32(8, true), nvsLen = dv.getUint32(12, true);
+    const storOff = dv.getUint32(16, true), storLen = dv.getUint32(20, true);
+    if (nvsOff !== NVS_OFF || nvsLen !== NVS_LEN || storOff !== STORAGE_OFF || (storLen !== 0 && storLen !== STORAGE_LEN)) {
+      throw new Error('存档分区偏移或大小不匹配（需要 Pocket Tank 16MB 分区布局）');
+    }
+    if (u8.length !== 32 + nvsLen + storLen) {
+      throw new Error('存档文件不完整或已损坏');
+    }
+    return {
+      nvs: u8.subarray(32, 32 + nvsLen),
+      storage: storLen ? u8.subarray(32 + nvsLen, 32 + nvsLen + storLen) : null,
+    };
+  }
+
+  btnExport.addEventListener('click', async () => {
+    setBusy(true);
+    setProg(0);
+    const includeShelf = chkShelf.checked;
+    const totalBytes = NVS_LEN + (includeShelf ? STORAGE_LEN : 0);
+    try {
+      let nvs = null, storage = null;
+      await withBoard(async loader => {
+        setStatus('正在读取当前鱼缸存档（nvs 24 KB）...');
+        nvs = await loader.readFlash(NVS_OFF, NVS_LEN, (_pkt, got) => {
+          setProg(got / totalBytes);
+          setStatus(`正在读取存档 ${Math.round((got / totalBytes) * 100)}%（nvs）...`);
+        });
+        if (includeShelf) {
+          storage = await loader.readFlash(STORAGE_OFF, STORAGE_LEN, (_pkt, got) => {
+            const done = NVS_LEN + got;
+            setProg(done / totalBytes);
+            setStatus(`正在读取多缸书架 ${Math.round((done / totalBytes) * 100)}%（${(got / 1048576).toFixed(2)} / 2.88 MB）...`);
+          });
+        }
+      });
+      const blob = new Blob([packSave(nvs, storage)], { type: 'application/octet-stream' });
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const name = `pocket-tank-save-${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.ptsave`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      setProg(1);
+      setStatus(`导出成功：${name}（${storage ? '含多缸书架 2.90 MB' : '单缸存档 24 KB'}），开发板已重启。`, 'ok');
+    } catch (e) {
+      if (e && e.name === 'NotFoundError') setStatus('已取消选择串口。');
+      else setStatus('导出失败：' + (e && e.message ? e.message : String(e)), 'err');
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  btnRestore.addEventListener('click', () => { fileInput.value = ''; fileInput.click(); });
+
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    let parsed;
+    try {
+      parsed = parseSave(await file.arrayBuffer());
+    } catch (e) {
+      setStatus(e.message, 'err');
+      return;
+    }
+    const desc = parsed.storage ? '当前鱼缸存档（nvs）+ 多缸书架（storage）' : '当前鱼缸存档（nvs）';
+    if (!window.confirm(`确认将 ${file.name} 恢复到开发板？\n将覆盖：${desc}`)) return;
+
+    setBusy(true);
+    setProg(0);
+    const files = [{ data: u8ToBstr(parsed.nvs), address: NVS_OFF }];
+    if (parsed.storage) files.push({ data: u8ToBstr(parsed.storage), address: STORAGE_OFF });
+    const sizes = files.map(f => f.data.length);
+    const totalBytes = sizes.reduce((a, b) => a + b, 0);
+
+    try {
+      await withBoard(async loader => {
+        setStatus('正在写入存档到 Flash...');
+        await loader.writeFlash({
+          fileArray: files,
+          flashSize: 'keep',
+          flashMode: 'keep',
+          flashFreq: 'keep',
+          eraseAll: false,
+          compress: true,
+          reportProgress(fileIndex, written) {
+            const prev = fileIndex === 0 ? 0 : sizes[0];
+            const done = prev + written;
+            setProg(done / totalBytes);
+            setStatus(`正在恢复存档 ${Math.round((done / totalBytes) * 100)}%...`);
+          },
+        });
+      });
+      setProg(1);
+      setStatus(`恢复成功：已写回 ${file.name}，开发板已重启。`, 'ok');
+    } catch (e) {
+      if (e && e.name === 'NotFoundError') setStatus('已取消选择串口。');
+      else setStatus('恢复失败：' + (e && e.message ? e.message : String(e)), 'err');
+    } finally {
+      setBusy(false);
+    }
+  });
 </script>
 </body>
 </html>
